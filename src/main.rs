@@ -9,12 +9,14 @@ A file opens its folder with it selected. Every launch opens a window.
 OPTIONS:
     --select <FILE>   Open FILE's folder with FILE selected (repeatable:
                       files in the same folder)
+    --search <TEXT>   Open searching everywhere for TEXT
     --demo            Open the test fixtures (built by scripts/fixtures.sh)
     -h, --help        Show this help";
 
 fn main() {
     let mut path: Option<PathBuf> = None;
     let mut select: Vec<PathBuf> = Vec::new();
+    let mut search: Option<String> = None;
     let mut demo = false;
     // Started by the bus for a "show in folder" (see dist/).
     let mut activated = false;
@@ -22,6 +24,7 @@ fn main() {
     while let Some(a) = args.next() {
         match a.to_str() {
             Some("--select") => select.push(args.next().map(PathBuf::from).unwrap_or_else(|| usage_error("--select needs a file"))),
+            Some("--search") => search = Some(args.next().and_then(|t| t.into_string().ok()).unwrap_or_else(|| usage_error("--search needs text"))),
             Some("--demo") => demo = true,
             Some("--activated") => activated = true,
             Some("-h" | "--help") => {
@@ -37,7 +40,8 @@ fn main() {
     if select.is_empty() && path.as_ref().is_some_and(|p| p.exists() && !p.is_dir()) {
         select.extend(path.take());
     }
-    let start = fractale::ui::Start::resolve(path, select, demo);
+    let mut start = fractale::ui::Start::resolve(path, select, demo);
+    start.search = search.filter(|t| !t.trim().is_empty());
     let remote = file_manager(activated);
     if let Err(e) = fractale::ui::run(start, remote) {
         eprintln!("fractale: {e}");

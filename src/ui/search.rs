@@ -24,7 +24,11 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window) {
         (true, false, false) => "searched this folder".to_string(),
     };
     let scope = if view.everywhere { "everywhere".to_string() } else { "here".to_string() };
-    pane_header(ui, &format!("Results ({}) {scope}", thousands(count as u64)), |ui| {
+    let shown = match view.more_than_shown {
+        Some(total) => format!("the best {} of {}", thousands(count as u64), thousands(total)),
+        None => thousands(count as u64),
+    };
+    pane_header(ui, &format!("Results ({shown}) {scope}"), |ui| {
         ui.label(RichText::new(state).font(font(12.0)).color(MUTED));
     });
     if count == 0 {

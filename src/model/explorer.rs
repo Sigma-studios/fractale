@@ -268,6 +268,7 @@ impl Explorer {
                 v.done = r.done;
                 v.partial = r.partial;
                 v.indexed = r.indexed;
+                v.more_than_shown = r.more_than_shown;
                 v.cursor = v.cursor.min(v.hits.len().saturating_sub(1));
                 changed = true;
             }
@@ -348,7 +349,7 @@ impl Explorer {
         let query = Query { text: text.trim().to_string(), under: (!everywhere).then(|| self.folder.clone()), show_hidden: self.show_hidden };
         let generation = self.searcher.search(query, self.daemon_up);
         let cursor = self.search.as_ref().map_or(0, |v| v.cursor);
-        self.search = Some(SearchView { text: text.to_string(), everywhere, generation, hits: Vec::new(), done: false, partial: false, indexed: false, cursor });
+        self.search = Some(SearchView { text: text.to_string(), everywhere, generation, hits: Vec::new(), done: false, partial: false, indexed: false, more_than_shown: None, cursor });
     }
 
     pub fn close_search(&mut self) {
@@ -830,6 +831,8 @@ pub struct SearchView {
     pub partial: bool,
     /// From répertoire's index (otherwise a walk of the folder).
     pub indexed: bool,
+    /// How many répertoire found in all, when that's more than it sent.
+    pub more_than_shown: Option<u64>,
     pub cursor: usize,
 }
 

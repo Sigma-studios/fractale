@@ -1,7 +1,8 @@
 //! Search by name under the open folder (or everywhere): répertoire's
 //! `Search` when it runs, otherwise a background walk that streams matches.
-//! Both rank the same way (exact name, prefix, word start, substring; then
-//! shorter names, then larger sizes), with `repertoire_core::query::rank`.
+//! Both rank the same way (exact name, a word ending the name, prefix, word
+//! start, substring; then shorter names, then larger sizes), with
+//! `repertoire_core::query::rank`.
 
 use super::entry::Kind;
 use repertoire_core::Rank;
@@ -13,6 +14,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const LIMIT: usize = 500;
+/// From répertoire: as many as it gives (its own maximum). The list only
+/// draws the rows in sight, so a long one costs little, and Génie sends its
+/// "N more" here to see them all.
+const INDEXED_LIMIT: usize = 10_000;
 /// The walk stops after this many entries or this long, and says so.
 const WALK_ENTRIES: u64 = 400_000;
 const WALK_TIME: Duration = Duration::from_secs(4);
@@ -49,6 +54,8 @@ pub struct Results {
     pub partial: bool,
     /// Answered by répertoire.
     pub indexed: bool,
+    /// How many répertoire found in all, when that's more than it sent.
+    pub more_than_shown: Option<u64>,
 }
 
 pub struct Searcher {
@@ -82,7 +89,7 @@ impl Searcher {
                         let found = exact(&path);
                         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
                         let (Some(name), None) = (name, &found) else {
-                            send(Results { generation, hits: found.into_iter().collect(), done: true, partial: false, indexed: false });
+                            send(Results { generation, hits: found.into_iter().collect(), done: true, partial: false, indexed: false, more_than_shown: None });
                             continue;
                         };
                         // A hidden name typed out is wanted even so.
@@ -91,8 +98,8 @@ impl Searcher {
                         query.under = path.ancestors().skip(1).find(|a| a.is_dir()).map(Path::to_path_buf);
                     }
                     if daemon {
-                        if let Some(hits) = ask_daemon(&socket, &query) {
-                            send(Results { generation, hits, done: true, partial: false, indexed: true });
+                        if let Some((hits, more_than_shown)) = ask_daemon(&socket, &query) {
+                            send(Results { generation, hits, done: true, partial: false, indexed: true, more_than_shown });
                             continue;
                         }
                     }
@@ -168,12 +175,15 @@ fn hidden_below(path: &Path, under: Option<&Path>) -> bool {
     rest.components().any(|c| c.as_os_str().as_bytes().first() == Some(&b'.'))
 }
 
-fn ask_daemon(socket: &Path, q: &Query) -> Option<Vec<Hit>> {
+/// The hits, and how many matched in all when répertoire had more than it
+/// sent.
+fn ask_daemon(socket: &Path, q: &Query) -> Option<(Vec<Hit>, Option<u64>)> {
     let mut c = repertoire_proto::Client::connect_to(socket).ok()?;
     // The daemon knows real paths; map results back under what's shown.
     let real = q.under.as_ref().map(|u| std::fs::canonicalize(u).unwrap_or_else(|_| u.clone()));
-    let found = c.search(&q.text, real.as_deref(), LIMIT as u32 * 2, &[]).ok()?;
-    let mut hits: Vec<Hit> = found
+    let (found, total) = c.search_counted(&q.text, real.as_deref(), INDEXED_LIMIT as u32, &[]).ok()?;
+    let more_than_shown = (total > found.len() as u64).then_some(total);
+    let hits: Vec<Hit> = found
         .into_iter()
         .map(|h| {
             let p = h.path.to_path();
@@ -189,6 +199,7 @@ fn ask_daemon(socket: &Path, q: &Query) -> Option<Vec<Hit>> {
             };
             let rank = match h.rank {
                 repertoire_proto::Rank::Exact => Rank::Exact,
+                repertoire_proto::Rank::Suffix => Rank::Suffix,
                 repertoire_proto::Rank::Prefix => Rank::Prefix,
                 repertoire_proto::Rank::Word => Rank::WordStart,
                 repertoire_proto::Rank::Substring => Rank::Substring,
@@ -197,8 +208,7 @@ fn ask_daemon(socket: &Path, q: &Query) -> Option<Vec<Hit>> {
         })
         .filter(|h| q.show_hidden || !hidden_below(&h.path, q.under.as_deref()))
         .collect();
-    hits.truncate(LIMIT);
-    Some(hits)
+    Some((hits, more_than_shown))
 }
 
 /// Walk breadth-first, keep the best `LIMIT`, report every ~100 ms.
@@ -256,11 +266,11 @@ fn walk(q: &Query, generation: u64, latest: &AtomicU64, send: &dyn Fn(Results)) 
                 last_report = Instant::now();
                 best.sort_by_key(Hit::key);
                 best.truncate(LIMIT);
-                send(Results { generation, hits: best.clone(), done: false, partial: false, indexed: false });
+                send(Results { generation, hits: best.clone(), done: false, partial: false, indexed: false, more_than_shown: None });
             }
         }
     }
     best.sort_by_key(Hit::key);
     best.truncate(LIMIT);
-    send(Results { generation, hits: best, done: true, partial, indexed: false });
+    send(Results { generation, hits: best, done: true, partial, indexed: false, more_than_shown: None });
 }

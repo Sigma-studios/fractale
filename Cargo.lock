@@ -3393,7 +3393,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 [[package]]
 name = "repertoire"
 version = "0.1.0"
-source = "git+https://github.com/Sigma-studios/repertoire?rev=ab9fa462ecaa0a97dac4dc122818a4d5f050685c#ab9fa462ecaa0a97dac4dc122818a4d5f050685c"
+source = "git+https://github.com/Sigma-studios/repertoire?rev=647abff3a773a1485b7e5683072cf76b2078f2a3#647abff3a773a1485b7e5683072cf76b2078f2a3"
 dependencies = [
  "libc",
  "rayon",
@@ -3406,7 +3406,7 @@ dependencies = [
 [[package]]
 name = "repertoire-core"
 version = "0.1.0"
-source = "git+https://github.com/Sigma-studios/repertoire?rev=ab9fa462ecaa0a97dac4dc122818a4d5f050685c#ab9fa462ecaa0a97dac4dc122818a4d5f050685c"
+source = "git+https://github.com/Sigma-studios/repertoire?rev=647abff3a773a1485b7e5683072cf76b2078f2a3#647abff3a773a1485b7e5683072cf76b2078f2a3"
 dependencies = [
  "libc",
  "rayon",
@@ -3415,7 +3415,7 @@ dependencies = [
 [[package]]
 name = "repertoire-linux"
 version = "0.1.0"
-source = "git+https://github.com/Sigma-studios/repertoire?rev=ab9fa462ecaa0a97dac4dc122818a4d5f050685c#ab9fa462ecaa0a97dac4dc122818a4d5f050685c"
+source = "git+https://github.com/Sigma-studios/repertoire?rev=647abff3a773a1485b7e5683072cf76b2078f2a3#647abff3a773a1485b7e5683072cf76b2078f2a3"
 dependencies = [
  "libc",
  "repertoire-core",
@@ -3424,7 +3424,7 @@ dependencies = [
 [[package]]
 name = "repertoire-proto"
 version = "0.1.0"
-source = "git+https://github.com/Sigma-studios/repertoire?rev=ab9fa462ecaa0a97dac4dc122818a4d5f050685c#ab9fa462ecaa0a97dac4dc122818a4d5f050685c"
+source = "git+https://github.com/Sigma-studios/repertoire?rev=647abff3a773a1485b7e5683072cf76b2078f2a3#647abff3a773a1485b7e5683072cf76b2078f2a3"
 dependencies = [
  "serde",
  "serde_json",

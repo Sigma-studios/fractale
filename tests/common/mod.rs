@@ -68,7 +68,11 @@ pub fn window(folder: &Path) -> H<'static> {
 }
 
 pub fn window_with(folder: &Path, sources: fractale::model::explorer::Sources) -> H<'static> {
-    let mut w = Window::new(Start { folder: folder.to_path_buf(), select: Vec::new(), sources });
+    window_from(Start { folder: folder.to_path_buf(), select: Vec::new(), sources, search: None })
+}
+
+pub fn window_from(start: Start) -> H<'static> {
+    let mut w = Window::new(start);
     w.launch = false;
     builder().build_ui_state(|ui, w: &mut Window| w.ui(ui), w)
 }

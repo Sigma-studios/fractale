@@ -29,11 +29,13 @@ pub struct Start {
     pub select: Vec<PathBuf>,
     /// Where sizes come from (répertoire's socket, retry period).
     pub sources: crate::model::explorer::Sources,
+    /// Opens with this search, everywhere (`--search`).
+    pub search: Option<String>,
 }
 
 impl Start {
     pub fn at(folder: PathBuf) -> Start {
-        Start { folder, select: Vec::new(), sources: Default::default() }
+        Start { folder, select: Vec::new(), sources: Default::default(), search: None }
     }
 }
 
@@ -44,14 +46,14 @@ impl Start {
         if let Some(first) = select.first() {
             let folder = absolute(first).parent().map(Path::to_path_buf).unwrap_or_else(|| "/".into());
             let select = select.iter().map(|f| absolute(f)).filter(|f| f.parent() == Some(&folder)).collect();
-            return Start { folder, select, sources: Default::default() };
+            return Start { folder, select, sources: Default::default(), search: None };
         }
         let folder = if demo {
             fixtures_dir()
         } else {
             path.or_else(|| std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_else(|| "/".into())
         };
-        Start { folder: absolute(&folder), select: Vec::new(), sources: Default::default() }
+        Start { folder: absolute(&folder), select: Vec::new(), sources: Default::default(), search: None }
     }
 }
 
@@ -300,7 +302,8 @@ impl Window {
         if names.len() > 1 {
             explorer.reveal(crate::model::remote::Show { folder: start.folder, select: names });
         }
-        Window {
+        let search = start.search;
+        let mut window = Window {
             explorer,
             focus: Pane::Folders,
             topbar: topbar::TopBar::default(),
@@ -329,7 +332,14 @@ impl Window {
             bar_w: 160.0,
             band: None,
             press_mods: egui::Modifiers::NONE,
+        };
+        // Searched right away, not after the usual pause for typing.
+        if let Some(text) = search {
+            window.topbar.search = text;
+            window.topbar.everywhere = true;
+            window.search_edited = Some(Instant::now() - Duration::from_secs(1));
         }
+        window
     }
 
     fn poll_opener(&mut self) {

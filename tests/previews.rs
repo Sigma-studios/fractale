@@ -123,6 +123,7 @@ fn five_thousand_images() {
         folder: dir.clone(),
         select: Vec::new(),
         sources: fractale::model::explorer::Sources { socket: "/nonexistent/x.sock".into(), retry: Duration::from_secs(3600), thumbnails: root.clone() },
+        search: None,
     });
     w.launch = false;
     let mut h = builder().with_size(egui::vec2(2560.0, 1440.0)).build_ui_state(|ui, w: &mut fractale::ui::Window| w.ui(ui), w);

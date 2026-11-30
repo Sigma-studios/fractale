@@ -212,6 +212,27 @@ fn search_matches_the_daemon_with_and_without_it() {
     }
 }
 
+/// `fractale --search` (Génie's "N more"): the window opens searching
+/// everywhere, at once, with répertoire's order.
+#[test]
+fn started_with_a_search_it_looks_everywhere() {
+    let s = Scratch::new("rep-start-search");
+    tree(&s);
+    let sock = socket("start-search");
+    let _d = Daemon::start(&s.0, &sock, false);
+    let start = fractale::ui::Start { folder: s.0.join("small"), select: Vec::new(), sources: sources(&sock), search: Some(".txt".into()) };
+    let mut h = common::window_from(start);
+    until(&mut h, Duration::from_secs(10), "results", |w| w.explorer.search.as_ref().is_some_and(|v| v.done && v.indexed));
+    let v = h.state().explorer.search.clone().unwrap();
+    assert_eq!((h.state().topbar.search.as_str(), v.everywhere, v.more_than_shown), (".txt", true, None));
+    let mut c = repertoire_proto::Client::connect_to(&sock).unwrap();
+    let (expected, total) = c.search_counted(".txt", None, 10_000, &[]).unwrap();
+    let got: Vec<PathBuf> = v.hits.iter().map(|h| h.path.clone()).collect();
+    assert_eq!(got, expected.iter().map(|h| h.path.to_path()).collect::<Vec<_>>());
+    assert_eq!(total, 3, "c.txt, steam-notes.txt and top.txt, outside the open folder too");
+    assert!(v.hits.iter().all(|h| h.rank == repertoire_core::Rank::Suffix));
+}
+
 /// Every name under `root` that matches `q` the way répertoire ranks it.
 fn walk_expected(root: &Path, q: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
