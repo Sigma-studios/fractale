@@ -5,6 +5,7 @@ pub mod folders;
 pub mod icons;
 pub mod media;
 pub mod ops;
+pub mod pick;
 pub mod previews;
 mod search;
 mod system;
@@ -88,11 +89,25 @@ pub fn fixtures_dir() -> PathBuf {
 }
 
 pub fn run(start: Start, remote: Option<crate::model::remote::Remote>) -> eframe::Result<()> {
+    run_with(start, remote, None)
+}
+
+/// Another app's file dialog (`--pick`): prints what was picked on stdout
+/// (`model::pick::Answer`), nothing if cancelled.
+pub fn run_pick(start: Start, req: crate::model::pick::Request) -> eframe::Result<()> {
+    run_with(start, None, Some(req))
+}
+
+fn run_with(start: Start, remote: Option<crate::model::remote::Remote>, pick: Option<crate::model::pick::Request>) -> eframe::Result<()> {
+    let (title, size) = match &pick {
+        Some(r) => (r.window_title(), [1180.0, 760.0]),
+        None => ("Fractale".to_string(), [1400.0, 900.0]),
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Fractale")
+            .with_title(title)
             .with_app_id("fractale")
-            .with_inner_size([1400.0, 900.0])
+            .with_inner_size(size)
             .with_min_inner_size([720.0, 480.0]),
         renderer: eframe::Renderer::Glow,
         // Ctrl+C/X/V are Fractale's (files); text fields get them back in
@@ -108,6 +123,9 @@ pub fn run(start: Start, remote: Option<crate::model::remote::Remote>) -> eframe
             let mut window = Window::new(start);
             if let Some(r) = remote {
                 window.attach_remote(r);
+            }
+            if let Some(req) = pick {
+                window.set_pick(pick::PickUi::new(req));
             }
             Ok(Box::new(App { window, system: system::System::default(), waiting: Vec::new(), screenshot: std::env::var("FRACTALE_SCREENSHOT").ok().map(|p| (p, false)) }))
         }),
@@ -156,6 +174,20 @@ impl App {
         }
         if !self.waiting.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(30));
+        }
+    }
+
+    /// A file dialog that's done: what was picked on stdout, and close.
+    fn finish_pick(&mut self, ctx: &egui::Context) {
+        let Some(p) = &mut self.window.pick else { return };
+        if let Some(answer) = p.done.take() {
+            use std::io::Write;
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{}", answer.to_json());
+            let _ = out.flush();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if p.cancelled {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
@@ -220,6 +252,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.system.start(&ctx, frame, &mut self.window);
         self.window.ui(ui);
+        self.finish_pick(&ctx);
         self.open_windows(&ctx, frame);
         self.system.output(&ctx, &mut self.window);
         self.handle_screenshot(&ctx);
@@ -274,6 +307,8 @@ pub struct Window {
     pub band: Option<files::Band>,
     /// Modifiers at the last primary press in the files pane.
     pub press_mods: egui::Modifiers,
+    /// Another app's file dialog, when that's what this window is.
+    pub pick: Option<pick::PickUi>,
 }
 
 /// What a pane's scroll area looked like last frame, to scroll the cursor
@@ -332,6 +367,7 @@ impl Window {
             bar_w: 160.0,
             band: None,
             press_mods: egui::Modifiers::NONE,
+            pick: None,
         };
         // Searched right away, not after the usual pause for typing.
         if let Some(text) = search {
@@ -408,6 +444,11 @@ impl Window {
         egui::Panel::top("topbar").frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(12, 8))).show(ui, |ui| {
             topbar::show(ui, self);
         });
+        if self.pick.is_some() {
+            egui::Panel::bottom("pick").frame(egui::Frame::new().fill(SURFACE).inner_margin(egui::Margin::symmetric(14, 10))).show(ui, |ui| {
+                pick::bar(ui, self);
+            });
+        }
         egui::Panel::bottom("status").frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(14, 6))).show(ui, |ui| {
             ops::jobs_strip(ui, self);
             status::show(ui, self);
@@ -431,6 +472,7 @@ impl Window {
         self.previews.end_frame(ui.ctx());
         self.media.end_frame(ui.ctx());
         ops::dialogs(ui.ctx(), self);
+        pick::dialogs(ui.ctx(), self);
         // Fractale moves its own cursor with the keyboard; egui's focus
         // (which Tab and arrows would move between buttons) is only for
         // text fields.
@@ -441,6 +483,7 @@ impl Window {
                 }
             });
         }
+        pick::frame(self);
         if self.launch && !self.opened.is_empty() {
             self.opener.send(crate::model::opener::Req::Open(std::mem::take(&mut self.opened)));
         }
@@ -566,6 +609,11 @@ impl Window {
                         Key::H if cmd => self.explorer.toggle_hidden(),
                         Key::F5 => self.explorer.refresh(),
                         Key::Escape if self.explorer.peek.is_some() => self.explorer.close_peek(),
+                        Key::Escape if self.explorer.selection.items.is_empty() && self.pick.as_ref().is_some_and(|p| p.replace.is_none()) => {
+                            if let Some(p) = &mut self.pick {
+                                p.cancelled = true;
+                            }
+                        }
                         Key::Escape => self.explorer.selection.clear(),
                         // Peek the folder under the cursor.
                         Key::Space if pane == Pane::Folders => {

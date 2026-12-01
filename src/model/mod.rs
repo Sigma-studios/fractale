@@ -11,6 +11,9 @@ pub mod explorer;
 pub mod fallback;
 pub mod listing;
 pub mod opener;
+pub mod pick;
+#[cfg(target_os = "linux")]
+pub mod portal;
 pub mod ops;
 pub mod platform;
 pub use vignette::playback;

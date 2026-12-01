@@ -1405,6 +1405,7 @@ name = "fractale"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "async-process",
  "eframe",
  "egui",
  "egui_kittest",
@@ -1417,6 +1418,7 @@ dependencies = [
  "repertoire",
  "repertoire-core",
  "repertoire-proto",
+ "serde",
  "serde_json",
  "trash",
  "vignette",

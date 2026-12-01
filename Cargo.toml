@@ -41,6 +41,11 @@ wayland-client = "0.31.10"
 wayland-backend = { version = "0.3.10", features = ["client_system"] }
 # 5.x: zbus 6 dropped the blocking API, and Fractale has no async runtime.
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+# The file dialog backend waits for each dialog's window without blocking
+# the bus (already zbus's, through async-io).
+async-process = "2.5"
+# zvariant's DeserializeDict (the dialog's options) expands to serde code.
+serde = "1"
 
 # macOS (development only): the text clipboard through egui.
 # On Linux Fractale has its own Wayland data device (files and text), and

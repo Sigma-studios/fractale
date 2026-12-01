@@ -1,0 +1,6 @@
+# The file dialog backend (xdg-desktop-portal FileChooser), started by the
+# bus when an app asks for "Open…" or "Save as…". Comes with fractale.portal.
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.fractale
+# The packager replaces the path (on NixOS, the store path).
+Exec=/usr/bin/fractale --portal

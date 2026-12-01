@@ -42,6 +42,13 @@ yet.
   - `org.freedesktop.FileManager1.service` into `share/dbus-1/services`,
     only if Fractale *is* the file manager, since Dolphin ships the same
     file. Replace its `Exec` path with the store path.
+- **File dialogs (optional):** `dist/fractale.portal` into
+  `share/xdg-desktop-portal/portals`, and
+  `dist/org.freedesktop.impl.portal.desktop.fractale.service` into
+  `share/dbus-1/services` with its `Exec` path replaced; then
+  `org.freedesktop.impl.portal.FileChooser=fractale` in the desktop's
+  `portals.conf`. On NixOS: the package in `xdg.portal.extraPortals` and
+  `xdg.portal.config.<desktop>`.
 - **Session bus:** a running Fractale owns
   `io.github.Sigma_studios.Fractale`, and queues for
   `org.freedesktop.FileManager1` without taking it from Dolphin.

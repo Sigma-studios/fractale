@@ -29,8 +29,42 @@ new window too (Linux, over the session bus).
 The Nix package needs the same runtime libraries as Sentinelle (libGL,
 wayland, libxkbcommon, the X11 libraries); see
 [docs/HANDOFF.md](docs/HANDOFF.md). `dist/` has the desktop entry
-(`MimeType=inode/directory`) and a D-Bus activation file for
-`org.freedesktop.FileManager1`.
+(`MimeType=inode/directory`), a D-Bus activation file for
+`org.freedesktop.FileManager1`, and the file dialog's portal files (see
+*File dialogs*).
+
+## File dialogs
+
+Fractale can be the desktop's "Open…" and "Save as…" dialog, for every app
+that asks xdg-desktop-portal for one (browsers, Electron apps, GTK 4,
+Flatpaks). `fractale --portal` is the portal's
+`org.freedesktop.impl.portal.FileChooser` backend; each dialog is a
+Fractale window with a bar at the bottom: the name to save as, the app's
+file types and options, Cancel and the app's button.
+
+- **Open:** double-click a file, or Enter, to pick it; a folder opens.
+  With several allowed, select them and press the button.
+- **Folders:** the button picks the folder you're in, or the folders
+  selected with Ctrl.
+- **Save:** type a name (a path works too, `~/x` or `sub/x`); clicking a
+  file takes its name. Saving over a file asks first. Typing a folder's
+  name goes into it.
+- Ctrl+Enter is the button, Escape cancels (once nothing is selected).
+- A dialog the app gives no folder for starts where the last one ended.
+
+To use it, install `dist/fractale.portal` into
+`share/xdg-desktop-portal/portals` and
+`dist/org.freedesktop.impl.portal.desktop.fractale.service` into
+`share/dbus-1/services` (with the real path), then pick it for file
+dialogs in the desktop's `portals.conf`:
+
+```ini
+[preferred]
+org.freedesktop.impl.portal.FileChooser=fractale
+```
+
+`fractale --pick JSON` is the dialog by itself (the request as
+`model::pick::Request` writes it); it prints what was picked as JSON.
 
 ## How it uses répertoire
 
@@ -88,6 +122,8 @@ playback (`vignette/src/playback.rs`) are their own crate, `vignette`, which
 | Ctrl+H | show hidden files |
 | F5 | refresh |
 | Ctrl+wheel | preview size |
+
+In a file dialog, Ctrl+Enter is its button and Escape cancels.
 
 In search results, Enter opens a result and Alt+Enter shows it in its
 folder.

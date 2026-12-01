@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Which files the files pane shows.
+pub type FileFilter = Arc<dyn Fn(&Entry) -> bool + Send + Sync>;
+
 /// How the file pane draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
@@ -88,6 +91,8 @@ pub struct Explorer {
     pub peek: Option<Peek>,
     peeker: Lister,
     peek_generation: u64,
+    /// Files the files pane leaves out (a file dialog's file types).
+    pub file_filter: Option<FileFilter>,
 }
 
 /// Looking into a subfolder from its row (the eye button, or Space).
@@ -137,6 +142,7 @@ impl Explorer {
             peeker: Lister::spawn(move || w2()),
             peek: None,
             peek_generation: 0,
+            file_filter: None,
             sizer: Fallback::spawn(wake.clone()),
             searcher: Searcher::spawn(sources.socket.clone(), wake.clone()),
             search: None,
@@ -576,7 +582,8 @@ impl Explorer {
         let file_entries = &self.files_listing().entries;
         let visible = |e: &Entry| self.show_hidden || !e.is_hidden();
         let mut folders: Vec<usize> = (0..entries.len()).filter(|&i| entries[i].is_folder() && visible(&entries[i])).collect();
-        let mut files: Vec<usize> = (0..file_entries.len()).filter(|&i| !file_entries[i].is_folder() && visible(&file_entries[i])).collect();
+        let passes = |e: &Entry| self.file_filter.as_ref().is_none_or(|f| f(e));
+        let mut files: Vec<usize> = (0..file_entries.len()).filter(|&i| !file_entries[i].is_folder() && visible(&file_entries[i]) && passes(&file_entries[i])).collect();
         let sizes = self.sizes.get(&self.folder);
         let folder_size = |e: &Entry| sizes.and_then(|s| s.children.get(&e.name)).map(|c| c.total);
         let file_size = |e: &Entry| Some(e.bytes);
