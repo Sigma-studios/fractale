@@ -195,16 +195,16 @@ pub fn item_menu(ui: &mut egui::Ui, w: &mut Window) {
     }
 }
 
-/// The menu for empty space.
-pub fn background_menu(ui: &mut egui::Ui, w: &mut Window) {
+/// The menu for empty space in a pane showing `here` (the files pane
+/// shows the peeked folder's files).
+pub fn background_menu(ui: &mut egui::Ui, w: &mut Window, here: PathBuf) {
     let paste = egui::Button::new(match &w.explorer.clipboard {
         Some(c) => format!("Paste {} item{}", c.paths.len(), if c.paths.len() == 1 { "" } else { "s" }),
         None => "Paste".into(),
     })
     .shortcut_text(shortcut("V"));
     if ui.add_enabled(w.explorer.clipboard.is_some() || w.system_clipboard, paste).clicked() {
-        let dest = w.explorer.files_folder().to_path_buf();
-        w.paste_into(dest);
+        w.paste_into(here.clone());
         ui.close();
     }
     if ui.add(egui::Button::new("New folder").shortcut_text(shortcut("Shift+N"))).clicked() {
@@ -212,13 +212,12 @@ pub fn background_menu(ui: &mut egui::Ui, w: &mut Window) {
         ui.close();
     }
     if ui.add(egui::Button::new("New window").shortcut_text(shortcut("N"))).clicked() {
-        let here = w.explorer.files_folder().to_path_buf();
-        w.new_window(here);
+        w.new_window(here.clone());
         ui.close();
     }
     ui.separator();
     if ui.add(egui::Button::new("Copy this folder's path").shortcut_text(shortcut("Shift+C"))).clicked() {
-        ui.ctx().copy_text(w.explorer.files_folder().to_string_lossy().into_owned());
+        ui.ctx().copy_text(here.to_string_lossy().into_owned());
         ui.close();
     }
     let hidden = if w.explorer.show_hidden { "Hide hidden files" } else { "Show hidden files" };

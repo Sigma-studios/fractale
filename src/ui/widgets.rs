@@ -97,7 +97,8 @@ impl Message {
 
     pub fn show(self, ui: &mut egui::Ui) {
         ui.add_space(24.0);
-        ui.vertical_centered(|ui| ui.label(RichText::new(self.text).color(self.color)));
+        // Not selectable, so a right click on it reaches the pane's menu.
+        ui.vertical_centered(|ui| ui.add(egui::Label::new(RichText::new(self.text).color(self.color)).selectable(false)));
         ui.allocate_space(ui.available_size());
     }
 }

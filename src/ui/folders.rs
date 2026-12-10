@@ -207,6 +207,11 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window) {
     });
     let rows = rows(w);
     w.bar_w = bar_width(ui, &rows, ui.available_width() - 12.0);
+    // Right click on empty space (below the rows, or no rows at all). Added
+    // before the rows, so they're on top of it.
+    let bg = ui.interact(ui.available_rect_before_wrap(), ui.scope_id().with("folders-background"), Sense::click());
+    let here = w.explorer.folder.clone();
+    bg.context_menu(|ui| super::ops::background_menu(ui, w, here));
     if rows.is_empty() {
         if let Some(m) = Message::for_pane(&w.explorer, n, "No subfolders") {
             m.show(ui);

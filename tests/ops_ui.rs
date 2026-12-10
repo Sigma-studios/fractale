@@ -61,6 +61,46 @@ fn new_folder_starts_renamed() {
     assert!(s.0.join("Photos").is_dir() && !s.0.join("New folder").exists());
 }
 
+/// Right click (a two-finger click on a touchpad) on empty space offers
+/// New folder: in a files pane with no files, and below the folder rows.
+#[test]
+fn new_folder_from_empty_space() {
+    let s = Scratch::new("ui-newfolder-menu");
+    s.dir("only");
+    let mut h = window(&s.0);
+    listed(&mut h);
+    // Only folders here: the files pane says so, and has the menu.
+    let msg = h.get_by_label("No files here").rect().center();
+    right_click(&mut h, msg);
+    h.get_by_label_contains("New folder").click();
+    wait_for(&mut h, "the new folder in rename", |w| w.ops.rename.is_some());
+    assert!(s.0.join("New folder").is_dir());
+    h.run_steps(2);
+    h.event(egui::Event::Text("first".into()));
+    h.key_press(Key::Enter);
+    wait_for(&mut h, "the renamed folder", |w| w.explorer.find(std::ffi::OsStr::new("first")).is_some());
+    h.run_steps(3);
+
+    // Empty space below the folder rows.
+    let below = h.get_by_label("only").rect().center() + egui::vec2(0.0, 200.0);
+    right_click(&mut h, below);
+    h.get_by_label_contains("New folder").click();
+    wait_for(&mut h, "the second new folder in rename", |w| w.ops.rename.is_some());
+    assert!(s.0.join("New folder").is_dir());
+}
+
+/// A real right click at `at` (kittest's `click_secondary` goes to the
+/// node, which a plain label doesn't handle).
+fn right_click(h: &mut H, at: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+}
+
 #[test]
 fn copy_paste_and_conflicts() {
     let s = Scratch::new("ui-paste");
@@ -255,3 +295,4 @@ fn drag_a_rectangle_to_select() {
     h.run_steps(2);
     assert!(sel(&h).is_empty());
 }
+

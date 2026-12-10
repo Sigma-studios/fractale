@@ -43,6 +43,8 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window) {
         }
     });
     if let Some(m) = Message::for_pane(&w.explorer, n, if w.explorer.folders.is_empty() { "This folder is empty" } else { "No files here" }) {
+        // An empty folder is where a new folder is most wanted.
+        background_menu(ui, w);
         m.show(ui);
         return;
     }
@@ -156,7 +158,8 @@ fn grid(ui: &mut egui::Ui, w: &mut Window) {
 /// of it.
 fn background_menu(ui: &mut egui::Ui, w: &mut Window) -> egui::Response {
     let bg = ui.interact(ui.available_rect_before_wrap(), ui.scope_id().with("files-background"), Sense::click_and_drag());
-    bg.context_menu(|ui| super::ops::background_menu(ui, w));
+    let here = w.explorer.files_folder().to_path_buf();
+    bg.context_menu(|ui| super::ops::background_menu(ui, w, here));
     bg
 }
 
