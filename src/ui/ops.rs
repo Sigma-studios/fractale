@@ -105,11 +105,18 @@ impl Window {
         }
     }
 
+    /// A terminal on a shell in `dir`.
+    pub fn open_terminal(&self, dir: PathBuf) {
+        self.opener.send(crate::model::opener::Req::Terminal(dir));
+    }
+
     /// File shortcuts (no text field focused). True if handled.
     pub fn ops_key(&mut self, ctx: &egui::Context, key: Key, m: egui::Modifiers) -> bool {
         let cmd = m.command;
         match key {
             Key::F2 => self.start_rename(),
+            // As in Dolphin.
+            Key::F4 if m.shift => self.open_terminal(self.here()),
             Key::Delete if m.shift => self.ask_delete(),
             Key::Delete => self.trash_selection(),
             Key::C if cmd && m.shift => self.copy_paths_as_text(ctx),
@@ -156,6 +163,10 @@ pub fn item_menu(ui: &mut egui::Ui, w: &mut Window) {
     }
     if folder && ui.button("Open in new window").clicked() {
         w.new_window(paths[0].clone());
+        ui.close();
+    }
+    if folder && ui.button("Open in terminal").clicked() {
+        w.open_terminal(paths[0].clone());
         ui.close();
     }
     if !folder && ui.button("Open with…").clicked() {
@@ -213,6 +224,10 @@ pub fn background_menu(ui: &mut egui::Ui, w: &mut Window, here: PathBuf) {
     }
     if ui.add(egui::Button::new("New window").shortcut_text(shortcut("N"))).clicked() {
         w.new_window(here.clone());
+        ui.close();
+    }
+    if ui.add(egui::Button::new("Open in terminal").shortcut_text("Shift+F4")).clicked() {
+        w.open_terminal(here.clone());
         ui.close();
     }
     ui.separator();

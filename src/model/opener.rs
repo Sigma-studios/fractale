@@ -22,6 +22,8 @@ pub enum Req {
     Custom { line: String, files: Vec<PathBuf> },
     /// The apps that can open these files (for "Open with").
     AppsFor(Vec<PathBuf>),
+    /// A terminal on a shell in this folder.
+    Terminal(PathBuf),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,6 +105,18 @@ fn serve(db: &MimeDb, apps: &Apps, req: Req) -> Vec<Reply> {
             Ok(argv) => run(&argv),
             Err(e) => out.push(Reply::Failed(e)),
         },
+        Req::Terminal(dir) => {
+            #[cfg(target_os = "macos")]
+            platform::spawn_detached(std::process::Command::new("open").args(["-a", "Terminal"]).arg(&dir));
+            #[cfg(not(target_os = "macos"))]
+            match apps.terminal() {
+                Some(t) => {
+                    let argv = apps::terminal_in(t, &dir);
+                    platform::spawn_detached(std::process::Command::new(&argv[0]).args(&argv[1..]).current_dir(&dir));
+                }
+                None => out.push(Reply::Failed("No terminal emulator was found".into())),
+            }
+        }
         Req::AppsFor(files) => {
             let Some(first) = files.first() else { return out };
             let mime = db.type_of(first);

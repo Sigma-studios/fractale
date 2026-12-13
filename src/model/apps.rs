@@ -1226,11 +1226,25 @@ fn terminal_argv(cmd: &str, env: &Env) -> Option<Vec<String>> {
     if argv.is_empty() || !env.has_program(&argv[0]) {
         return None;
     }
-    let base = Path::new(&argv[0])
-        .file_name()?
-        .to_string_lossy()
-        .into_owned();
-    let flag: &[&str] = match base.as_str() {
+    let flag = exec_flag(&argv);
+    // A configured "alacritty -e" must not become "alacritty -e -e".
+    if !argv.ends_with(&flag) {
+        argv.extend(flag);
+    }
+    Some(argv)
+}
+
+/// The file name of the terminal's program (`konsole` for `/usr/bin/konsole`).
+fn terminal_name(argv: &[String]) -> String {
+    argv.first()
+        .and_then(|p| Path::new(p).file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The option after which the terminal `argv` runs the rest of its argv.
+fn exec_flag(argv: &[String]) -> Vec<String> {
+    let flag: &[&str] = match terminal_name(argv).as_str() {
         "gnome-terminal" | "kgx" => &["--"],
         "xfce4-terminal" | "mate-terminal" | "terminator" => &["-x"],
         "wezterm" if argv.iter().any(|a| a == "start") => &["--"],
@@ -1239,11 +1253,42 @@ fn terminal_argv(cmd: &str, env: &Env) -> Option<Vec<String>> {
         "kitty" | "foot" => &[],
         _ => &["-e"],
     };
-    // A configured "alacritty -e" must not become "alacritty -e -e".
-    if !argv.ends_with(&flag.iter().map(|s| s.to_string()).collect::<Vec<_>>()) {
-        argv.extend(flag.iter().map(|s| s.to_string()));
+    flag.iter().map(|s| s.to_string()).collect()
+}
+
+/// The argv that opens the terminal `prefix` (as from [`find_terminal`],
+/// ending in its run-a-command option) on a shell in `dir`. The caller
+/// also starts it in `dir`, which is all xterm and unknown terminals
+/// get; the others are told explicitly, since some (konsole, kitty,
+/// wezterm, gnome-terminal) may hand the window to a running instance
+/// that has its own working directory.
+pub fn terminal_in(prefix: &[String], dir: &Path) -> Vec<String> {
+    let mut argv = prefix.to_vec();
+    // The prefix's "wezterm start --" has its "start", so only "--" goes.
+    let flag = exec_flag(&argv);
+    if argv.ends_with(&flag) {
+        argv.truncate(argv.len() - flag.len());
     }
-    Some(argv)
+    let d = dir.to_string_lossy().into_owned();
+    let option: &[&str] = match terminal_name(&argv).as_str() {
+        "konsole" => &["--workdir"],
+        "alacritty" => &["--working-directory"],
+        "kitty" => &["--directory"],
+        "wezterm" => &["--cwd"],
+        "urxvt" => &["-cd"],
+        "st" => &["-d"],
+        "foot" | "ghostty" | "gnome-terminal" | "kgx" | "xfce4-terminal" | "mate-terminal"
+        | "terminator" => {
+            argv.push(format!("--working-directory={d}"));
+            return argv;
+        }
+        _ => &[],
+    };
+    if !option.is_empty() {
+        argv.extend(option.iter().map(|s| s.to_string()));
+        argv.push(d);
+    }
+    argv
 }
 
 // ---------------------------------------------------------------------------
@@ -2491,6 +2536,32 @@ mod tests {
         // Nothing installed at all.
         let empty = Env::new(vec![], None, None, None);
         assert_eq!(find_terminal_with(&[], &empty), None);
+    }
+
+    #[test]
+    fn terminal_in_a_folder() {
+        let d = Path::new("/home/me/My stuff");
+        let here = |prefix: &[&str]| terminal_in(&sv(prefix), d);
+        assert_eq!(here(&["konsole", "-e"]), sv(&["konsole", "--workdir", "/home/me/My stuff"]));
+        assert_eq!(
+            here(&["alacritty", "--class", "x", "-e"]),
+            sv(&["alacritty", "--class", "x", "--working-directory", "/home/me/My stuff"])
+        );
+        assert_eq!(here(&["kitty"]), sv(&["kitty", "--directory", "/home/me/My stuff"]));
+        assert_eq!(here(&["foot"]), sv(&["foot", "--working-directory=/home/me/My stuff"]));
+        assert_eq!(
+            here(&["/usr/bin/gnome-terminal", "--"]),
+            sv(&["/usr/bin/gnome-terminal", "--working-directory=/home/me/My stuff"])
+        );
+        assert_eq!(here(&["xfce4-terminal", "-x"]), sv(&["xfce4-terminal", "--working-directory=/home/me/My stuff"]));
+        assert_eq!(here(&["wezterm", "start", "--"]), sv(&["wezterm", "start", "--cwd", "/home/me/My stuff"]));
+        assert_eq!(
+            here(&["wezterm", "--config", "a=b", "start", "--"]),
+            sv(&["wezterm", "--config", "a=b", "start", "--cwd", "/home/me/My stuff"])
+        );
+        // Unknown terminals and xterm only get the process's directory.
+        assert_eq!(here(&["xterm", "-e"]), sv(&["xterm"]));
+        assert_eq!(here(&["my-term", "-e"]), sv(&["my-term"]));
     }
 
     #[cfg(unix)]

@@ -119,6 +119,7 @@ playback (`vignette/src/playback.rs`) are their own crate, `vignette`, which
 | F2 | rename |
 | Ctrl+Shift+N | new folder |
 | Delete / Shift+Delete | move to trash / delete permanently (asks) |
+| Shift+F4 | open a terminal here (`$TERMINAL`, KDE's choice, or one found) |
 | Ctrl+H | show hidden files |
 | F5 | refresh |
 | Ctrl+wheel | preview size |
