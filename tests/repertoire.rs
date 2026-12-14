@@ -233,6 +233,34 @@ fn started_with_a_search_it_looks_everywhere() {
     assert!(v.hits.iter().all(|h| h.rank == repertoire_core::Rank::Suffix));
 }
 
+/// More matches than répertoire sends: sorting by date asks it again, so
+/// the newest of all of them comes first, not the newest of the best.
+/// Its dates come with its answers.
+#[test]
+fn sorting_a_cut_off_search_asks_again() {
+    let s = Scratch::new("rep-sorted-search");
+    for i in 0..10_001 {
+        std::fs::write(s.0.join(format!("{i}.log")), b"").unwrap();
+    }
+    // The longest name: the worst match, past the first 10 000.
+    let newest = s.0.join("the newest of them all.log");
+    std::fs::write(&newest, b"x").unwrap();
+    std::fs::File::open(&newest).unwrap().set_modified(std::time::SystemTime::now() + Duration::from_secs(3600)).unwrap();
+    let sock = socket("sorted-search");
+    let _d = Daemon::start(&s.0, &sock, false);
+    let mut h = window_with(&s.0, sources(&sock));
+    until(&mut h, Duration::from_secs(20), "daemon", |w| w.explorer.daemon_up);
+    h.state_mut().explorer.set_search(".log", false);
+    until(&mut h, Duration::from_secs(10), "results", |w| w.explorer.search.as_ref().is_some_and(|v| v.done && v.indexed));
+    let v = h.state().explorer.search.clone().unwrap();
+    assert_eq!((v.hits.len(), v.more_than_shown), (10_000, Some(10_002)));
+    assert!(v.hits.iter().all(|h| h.mtime.is_some()), "dated by répertoire");
+    assert!(!v.hits.iter().any(|h| h.path == newest));
+
+    h.state_mut().explorer.sort_search(fractale::model::search::Column::Date);
+    until(&mut h, Duration::from_secs(10), "sorted results", |w| w.explorer.search.as_ref().is_some_and(|v| v.done && v.row(0).is_some_and(|h| h.path == newest)));
+}
+
 /// Every name under `root` that matches `q` the way répertoire ranks it.
 fn walk_expected(root: &Path, q: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();

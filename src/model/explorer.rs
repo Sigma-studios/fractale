@@ -5,7 +5,7 @@
 use super::entry::{Entry, Kind};
 use super::fallback::Fallback;
 use super::repertoire::{self as rep, Repertoire};
-use super::search::{Hit, Query, Searcher};
+use super::search::{Hit, Query, ResultSort, Searcher};
 use super::sizes::{self, FolderSizes, SizeMsg, SourceState};
 use super::listing::{Count, Lister, Listing, Msg};
 use super::ops::{self, Jobs, Quick, QuickDone};
@@ -66,6 +66,8 @@ pub struct Explorer {
     searcher: Searcher,
     /// A search replacing both panes, while there's a query.
     pub search: Option<SearchView>,
+    /// How results are ordered; kept from one search to the next.
+    pub search_sort: ResultSort,
     /// Sizes of the open folder and of expanded rows, by path.
     pub sizes: HashMap<PathBuf, FolderSizes>,
     pub source: SourceState,
@@ -146,6 +148,7 @@ impl Explorer {
             sizer: Fallback::spawn(wake.clone()),
             searcher: Searcher::spawn(sources.socket.clone(), wake.clone()),
             search: None,
+            search_sort: ResultSort::default(),
             daemon: Repertoire::spawn(sources.socket, sources.retry, wake.clone()),
             jobs: Jobs::spawn(wake),
             clipboard: None,
@@ -270,12 +273,11 @@ impl Explorer {
         }
         while let Ok(r) = self.searcher.rx.try_recv() {
             if let Some(v) = self.search.as_mut().filter(|v| v.generation == r.generation) {
-                v.hits = r.hits;
+                v.replace_hits(r.hits, self.search_sort);
                 v.done = r.done;
                 v.partial = r.partial;
                 v.indexed = r.indexed;
                 v.more_than_shown = r.more_than_shown;
-                v.cursor = v.cursor.min(v.hits.len().saturating_sub(1));
                 changed = true;
             }
         }
@@ -352,10 +354,31 @@ impl Explorer {
             self.close_search();
             return;
         }
-        let query = Query { text: text.trim().to_string(), under: (!everywhere).then(|| self.folder.clone()), show_hidden: self.show_hidden };
-        let generation = self.searcher.search(query, self.daemon_up);
+        let generation = self.searcher.search(self.query(text, everywhere), self.daemon_up);
         let cursor = self.search.as_ref().map_or(0, |v| v.cursor);
-        self.search = Some(SearchView { text: text.to_string(), everywhere, generation, hits: Vec::new(), done: false, partial: false, indexed: false, more_than_shown: None, cursor });
+        self.search = Some(SearchView { text: text.to_string(), everywhere, generation, hits: Vec::new(), order: Vec::new(), done: false, partial: false, indexed: false, more_than_shown: None, cursor });
+    }
+
+    fn query(&self, text: &str, everywhere: bool) -> Query {
+        Query { text: text.trim().to_string(), under: (!everywhere).then(|| self.folder.clone()), show_hidden: self.show_hidden, sort: self.search_sort }
+    }
+
+    /// A click on a results header. If répertoire sent only some of the
+    /// matches, it's asked again for the first ones in the new order; the
+    /// rows shown stay until they come.
+    pub fn sort_search(&mut self, by: super::search::Column) {
+        let before = super::search::daemon_sort(self.search_sort);
+        self.search_sort.click(by);
+        let Some(v) = self.search.as_mut() else { return };
+        v.reorder(self.search_sort);
+        if v.indexed && v.more_than_shown.is_some() && super::search::daemon_sort(self.search_sort) != before {
+            let (text, everywhere) = (v.text.clone(), v.everywhere);
+            let generation = self.searcher.search(self.query(&text, everywhere), self.daemon_up);
+            if let Some(v) = self.search.as_mut() {
+                v.generation = generation;
+                v.done = false;
+            }
+        }
     }
 
     pub fn close_search(&mut self) {
@@ -833,14 +856,45 @@ pub struct SearchView {
     pub text: String,
     pub everywhere: bool,
     pub generation: u64,
+    /// Best match first.
     pub hits: Vec<Hit>,
+    /// Indices into `hits`, as listed (the chosen sort).
+    pub order: Vec<usize>,
     pub done: bool,
     pub partial: bool,
     /// From répertoire's index (otherwise a walk of the folder).
     pub indexed: bool,
     /// How many répertoire found in all, when that's more than it sent.
     pub more_than_shown: Option<u64>,
+    /// A row of the list (a position in `order`).
     pub cursor: usize,
+}
+
+impl SearchView {
+    /// The hit on row `row`.
+    pub fn row(&self, row: usize) -> Option<&Hit> {
+        self.order.get(row).and_then(|&i| self.hits.get(i))
+    }
+
+    /// New hits for the same query, ordered by `sort`.
+    fn replace_hits(&mut self, hits: Vec<Hit>, sort: ResultSort) {
+        let at = self.row(self.cursor).map(|h| h.path.clone());
+        self.hits = hits;
+        self.reorder_at(sort, at);
+    }
+
+    fn reorder(&mut self, sort: ResultSort) {
+        let at = self.row(self.cursor).map(|h| h.path.clone());
+        self.reorder_at(sort, at);
+    }
+
+    /// Order the rows by `sort`. The cursor stays on the result at `at` if
+    /// it's still there, otherwise on its row.
+    fn reorder_at(&mut self, sort: ResultSort, at: Option<PathBuf>) {
+        self.order = super::search::order(&self.hits, sort);
+        let found = at.and_then(|p| self.order.iter().position(|&i| self.hits[i].path == p));
+        self.cursor = found.unwrap_or(self.cursor).min(self.order.len().saturating_sub(1));
+    }
 }
 
 /// Where sizes come from.

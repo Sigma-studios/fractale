@@ -106,6 +106,12 @@ impl Window {
     }
 
     /// A terminal on a shell in `dir`.
+    /// Ask which app to open `files` with.
+    pub fn open_with(&mut self, files: Vec<PathBuf>) {
+        self.ops.open_with = Some(OpenWith { files: files.clone(), apps: None, mime: String::new(), command: String::new() });
+        self.opener.send(crate::model::opener::Req::AppsFor(files));
+    }
+
     pub fn open_terminal(&self, dir: PathBuf) {
         self.opener.send(crate::model::opener::Req::Terminal(dir));
     }
@@ -170,8 +176,7 @@ pub fn item_menu(ui: &mut egui::Ui, w: &mut Window) {
         ui.close();
     }
     if !folder && ui.button("Open with…").clicked() {
-        w.ops.open_with = Some(OpenWith { files: paths.clone(), apps: None, mime: String::new(), command: String::new() });
-        w.opener.send(crate::model::opener::Req::AppsFor(paths.clone()));
+        w.open_with(paths.clone());
         ui.close();
     }
     ui.separator();

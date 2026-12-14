@@ -405,16 +405,8 @@ fn list(ui: &mut egui::Ui, w: &mut Window) {
         let mut sort = w.explorer.file_sort;
         let mut changed = false;
         for (by, wid, label) in [(SortBy::Name, name_w, "Name"), (SortBy::Size, size_w, "Size"), (SortBy::Type, type_w, "Type"), (SortBy::Date, date_w, "Modified")] {
-            let active = sort.by == Some(by);
-            let (rect, resp) = ui.allocate_exact_size(vec2(wid, 20.0), Sense::click());
-            let align = if by == SortBy::Size { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
-            let x = if by == SortBy::Size { rect.right() - 22.0 } else { rect.left() };
-            let color = if active { TEXT } else { MUTED };
-            let r = ui.painter().text(pos2(x, rect.center().y), align, label, font(12.0), color);
-            if active {
-                super::widgets::sort_arrow(ui.painter(), pos2(r.right() + 8.0, rect.center().y), sort.reversed, color);
-            }
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            let sorted = (sort.by == Some(by)).then_some(sort.reversed);
+            if super::widgets::column_header(ui, wid, label, sorted, by == SortBy::Size) {
                 sort.click(by);
                 changed = true;
             }

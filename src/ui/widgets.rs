@@ -53,6 +53,21 @@ pub fn sort_choices(ui: &mut egui::Ui, sort: &mut Sort, choices: &[SortBy]) -> b
     changed
 }
 
+/// A list's column header: its label, and the sort arrow when the list is
+/// sorted by it (`sorted`: `Some(reversed)`). Size-like columns are right
+/// aligned. True when clicked.
+pub fn column_header(ui: &mut egui::Ui, width: f32, label: &str, sorted: Option<bool>, right: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let (align, x) = if right { (egui::Align2::RIGHT_CENTER, rect.right() - 22.0) } else { (egui::Align2::LEFT_CENTER, rect.left()) };
+    let color = if sorted.is_some() { TEXT } else { MUTED };
+    let r = ui.painter().text(egui::pos2(x, rect.center().y), align, label, font(12.0), color);
+    if let Some(reversed) = sorted {
+        sort_arrow(ui.painter(), egui::pos2(r.right() + 8.0, rect.center().y), reversed, color);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
 /// ▾ for a column's natural direction (largest, newest, A first), ▴ when
 /// reversed. Drawn, since not every font has the glyphs.
 pub fn sort_arrow(p: &egui::Painter, c: egui::Pos2, reversed: bool, color: egui::Color32) {

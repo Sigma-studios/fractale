@@ -421,6 +421,13 @@ impl Window {
         self.new_windows.push(crate::model::remote::NewWindow { show: crate::model::remote::Show { folder, select: Vec::new() }, token: None });
     }
 
+    /// A new window on the folder containing `path`, with it selected.
+    pub fn show_in_new_window(&mut self, path: &std::path::Path) {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { return };
+        let show = crate::model::remote::Show { folder: folder.to_path_buf(), select: vec![name.to_owned()] };
+        self.new_windows.push(crate::model::remote::NewWindow { show, token: None });
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let started = Instant::now();
         let _ = self.ctx.set(ui.ctx().clone());

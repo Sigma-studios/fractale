@@ -3,8 +3,13 @@
 //! Both rank the same way (exact name, a word ending the name, prefix, word
 //! start, substring; then shorter names, then larger sizes), with
 //! `repertoire_core::query::rank`.
+//!
+//! Hits carry their dates, from répertoire or (from the walk, or an older
+//! répertoire) one `lstat` each, so the list can sort by any column. When
+//! répertoire has more matches than it sends, it's asked for the first by
+//! name, size or date among all of them rather than the best ones.
 
-use super::entry::Kind;
+use super::entry::{natural_key, Category, Kind};
 use repertoire_core::Rank;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -29,6 +34,8 @@ pub struct Hit {
     /// A file's allocated bytes, or a folder's total (répertoire only).
     pub bytes: Option<u64>,
     pub rank: Rank,
+    /// Last modified (seconds since the epoch), once known.
+    pub mtime: Option<i64>,
 }
 
 impl Hit {
@@ -44,8 +51,11 @@ pub struct Query {
     /// Where to look; `None`: everywhere.
     pub under: Option<PathBuf>,
     pub show_hidden: bool,
+    /// How répertoire picks the hits it sends when there are too many.
+    pub sort: ResultSort,
 }
 
+#[derive(Clone)]
 pub struct Results {
     pub generation: u64,
     pub hits: Vec<Hit>,
@@ -99,7 +109,7 @@ impl Searcher {
                     }
                     if daemon {
                         if let Some((hits, more_than_shown)) = ask_daemon(&socket, &query) {
-                            send(Results { generation, hits, done: true, partial: false, indexed: true, more_than_shown });
+                            send_dated(Results { generation, hits, done: true, partial: false, indexed: true, more_than_shown }, &l, &send);
                             continue;
                         }
                     }
@@ -166,7 +176,7 @@ fn exact(path: &Path) -> Option<Hit> {
         Kind::Other
     };
     let bytes = (kind != Kind::Dir).then(|| md.blocks() * 512);
-    Some(Hit { path: path.to_path_buf(), kind, bytes, rank: Rank::Exact })
+    Some(Hit { path: path.to_path_buf(), kind, bytes, rank: Rank::Exact, mtime: Some(md.mtime()) })
 }
 
 /// Names that are hidden somewhere between `under` and the hit.
@@ -181,7 +191,8 @@ fn ask_daemon(socket: &Path, q: &Query) -> Option<(Vec<Hit>, Option<u64>)> {
     let mut c = repertoire_proto::Client::connect_to(socket).ok()?;
     // The daemon knows real paths; map results back under what's shown.
     let real = q.under.as_ref().map(|u| std::fs::canonicalize(u).unwrap_or_else(|_| u.clone()));
-    let (found, total) = c.search_counted(&q.text, real.as_deref(), INDEXED_LIMIT as u32, &[]).ok()?;
+    let (by, reversed) = daemon_sort(q.sort).map_or((None, false), |(by, r)| (Some(by), r));
+    let (found, total) = c.search_sorted(&q.text, real.as_deref(), INDEXED_LIMIT as u32, &[], by, reversed).ok()?;
     let more_than_shown = (total > found.len() as u64).then_some(total);
     let hits: Vec<Hit> = found
         .into_iter()
@@ -204,7 +215,7 @@ fn ask_daemon(socket: &Path, q: &Query) -> Option<(Vec<Hit>, Option<u64>)> {
                 repertoire_proto::Rank::Word => Rank::WordStart,
                 repertoire_proto::Rank::Substring => Rank::Substring,
             };
-            Hit { path, kind, bytes: Some(h.bytes), rank }
+            Hit { path, kind, bytes: Some(h.bytes), rank, mtime: h.mtime }
         })
         .filter(|h| q.show_hidden || !hidden_below(&h.path, q.under.as_deref()))
         .collect();
@@ -243,8 +254,8 @@ fn walk(q: &Query, generation: u64, latest: &AtomicU64, send: &dyn Fn(Results)) 
                 queue.push_back(path.clone());
             }
             let Some(rank) = repertoire_core::query::rank(&q.text, name.as_bytes()) else { continue };
-            let (kind, bytes) = if ft.is_dir() {
-                (Kind::Dir, None)
+            let (kind, bytes, mtime) = if ft.is_dir() {
+                (Kind::Dir, None, None)
             } else {
                 use std::os::unix::fs::MetadataExt;
                 let md = std::fs::symlink_metadata(&path).ok();
@@ -255,9 +266,9 @@ fn walk(q: &Query, generation: u64, latest: &AtomicU64, send: &dyn Fn(Results)) 
                 } else {
                     Kind::Other
                 };
-                (kind, md.map(|m| m.blocks() * 512))
+                (kind, md.as_ref().map(|m| m.blocks() * 512), md.as_ref().map(|m| m.mtime()))
             };
-            best.push(Hit { path, kind, bytes, rank });
+            best.push(Hit { path, kind, bytes, rank, mtime });
             if best.len() > LIMIT * 2 {
                 best.sort_by_key(Hit::key);
                 best.truncate(LIMIT);
@@ -272,5 +283,150 @@ fn walk(q: &Query, generation: u64, latest: &AtomicU64, send: &dyn Fn(Results)) 
     }
     best.sort_by_key(Hit::key);
     best.truncate(LIMIT);
-    send(Results { generation, hits: best, done: true, partial, indexed: false, more_than_shown: None });
+    send_dated(Results { generation, hits: best, done: true, partial, indexed: false, more_than_shown: None }, latest, send);
+}
+
+/// Send `r` with every hit dated. On a cold disk that can take a while, so
+/// past `DATING_WAIT` the hits go out undated first and again once dated.
+fn send_dated(mut r: Results, latest: &AtomicU64, send: &dyn Fn(Results)) {
+    use std::os::unix::fs::MetadataExt;
+    const DATING_WAIT: Duration = Duration::from_millis(100);
+    let start = Instant::now();
+    let mut sent = false;
+    for i in 0..r.hits.len() {
+        if r.hits[i].mtime.is_some() {
+            continue;
+        }
+        if i % 64 == 0 && latest.load(Ordering::Relaxed) != r.generation {
+            return;
+        }
+        if !sent && start.elapsed() > DATING_WAIT {
+            send(r.clone());
+            sent = true;
+        }
+        r.hits[i].mtime = std::fs::symlink_metadata(&r.hits[i].path).ok().map(|m| m.mtime());
+    }
+    send(r);
+}
+
+/// A column of the results list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Column {
+    Name,
+    /// The folder a hit is in.
+    Folder,
+    Size,
+    Type,
+    Date,
+}
+
+/// How the results are ordered. Clicking a header cycles natural →
+/// reversed → best matches first (`by: None`), like the panes' headers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResultSort {
+    pub by: Option<Column>,
+    pub reversed: bool,
+}
+
+impl ResultSort {
+    pub fn click(&mut self, by: Column) {
+        *self = match (self.by, self.reversed) {
+            (Some(b), false) if b == by => ResultSort { by: Some(by), reversed: true },
+            (Some(b), true) if b == by => ResultSort::default(),
+            _ => ResultSort { by: Some(by), reversed: false },
+        };
+    }
+}
+
+/// The order répertoire can pick hits in among all its matches (for the
+/// columns it knows; folders and types sort the best matches it sent).
+pub fn daemon_sort(sort: ResultSort) -> Option<(repertoire_proto::Sort, bool)> {
+    let by = match sort.by? {
+        Column::Name => repertoire_proto::Sort::Name,
+        Column::Size => repertoire_proto::Sort::Size,
+        Column::Date => repertoire_proto::Sort::Mtime,
+        Column::Folder | Column::Type => return None,
+    };
+    Some((by, sort.reversed))
+}
+
+/// The hits' indices in `sort`'s order. Names, folders and types go A→Z
+/// first, sizes and dates largest and newest first; unknown sizes and dates
+/// go last either way. Ties keep the best match first.
+pub fn order(hits: &[Hit], sort: ResultSort) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..hits.len()).collect();
+    let Some(by) = sort.by else { return idx };
+    let name = |h: &Hit| natural_key(h.path.file_name().unwrap_or_default().as_bytes());
+    let descending = matches!(by, Column::Size | Column::Date) != sort.reversed;
+    match by {
+        Column::Name => by_key(&mut idx, hits.iter().map(|h| Some(name(h))).collect(), descending),
+        Column::Folder => by_key(&mut idx, hits.iter().map(|h| Some((natural_key(h.path.parent().unwrap_or(&h.path).as_os_str().as_bytes()), name(h)))).collect(), descending),
+        Column::Size => by_key(&mut idx, hits.iter().map(|h| h.bytes).collect(), descending),
+        Column::Type => by_key(&mut idx, hits.iter().map(|h| Some(type_key(h))).collect(), descending),
+        Column::Date => by_key(&mut idx, hits.iter().map(|h| h.mtime).collect(), descending),
+    }
+    idx
+}
+
+fn by_key<K: Ord>(idx: &mut [usize], keys: Vec<Option<K>>, descending: bool) {
+    idx.sort_by(|&a, &b| match (&keys[a], &keys[b]) {
+        (Some(x), Some(y)) if descending => y.cmp(x),
+        (Some(x), Some(y)) => x.cmp(y),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    });
+}
+
+/// A hit's type, as the Type column shows it.
+pub fn category(h: &Hit) -> Category {
+    Category::of(h.path.file_name().unwrap_or_default(), h.kind, 0o644, None)
+}
+
+fn type_key(h: &Hit) -> (Category, Vec<u8>) {
+    let ext = h.path.extension().map(|e| e.as_bytes().to_ascii_lowercase()).unwrap_or_default();
+    (category(h), ext)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit(path: &str, kind: Kind, bytes: Option<u64>, mtime: Option<i64>) -> Hit {
+        Hit { path: path.into(), kind, bytes, rank: Rank::Substring, mtime }
+    }
+
+    fn names(hits: &[Hit], sort: ResultSort) -> Vec<&str> {
+        order(hits, sort).into_iter().map(|i| hits[i].path.file_name().unwrap().to_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn sorting_results() {
+        let hits = vec![
+            hit("/b/report10.txt", Kind::File, Some(10), Some(300)),
+            hit("/a/report2.png", Kind::File, Some(30), None),
+            hit("/c/Reports", Kind::Dir, None, Some(100)),
+            hit("/a/report1.txt", Kind::File, Some(20), Some(200)),
+        ];
+        let mut s = ResultSort::default();
+        assert_eq!(names(&hits, s), ["report10.txt", "report2.png", "Reports", "report1.txt"]);
+        s.click(Column::Name);
+        assert_eq!(names(&hits, s), ["report1.txt", "report2.png", "report10.txt", "Reports"]);
+        s.click(Column::Name);
+        assert_eq!(names(&hits, s), ["Reports", "report10.txt", "report2.png", "report1.txt"]);
+        s.click(Column::Name);
+        assert_eq!(s, ResultSort::default());
+        // Newest first; unknown last, reversed too.
+        s.click(Column::Date);
+        assert_eq!(names(&hits, s), ["report10.txt", "report1.txt", "Reports", "report2.png"]);
+        s.click(Column::Date);
+        assert_eq!(names(&hits, s), ["Reports", "report1.txt", "report10.txt", "report2.png"]);
+        s.click(Column::Size);
+        assert_eq!(names(&hits, s), ["report2.png", "report1.txt", "report10.txt", "Reports"]);
+        s.click(Column::Folder);
+        assert_eq!(names(&hits, s), ["report1.txt", "report2.png", "report10.txt", "Reports"]);
+        // Folders, then images, then documents; ties keep the best match.
+        s.click(Column::Type);
+        assert_eq!(names(&hits, s), ["Reports", "report2.png", "report10.txt", "report1.txt"]);
+    }
 }

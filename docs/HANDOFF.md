@@ -15,7 +15,7 @@ yet.
   build time is ALSA (`alsa-lib`, found with `pkg-config`), for sound in
   hover previews (cpal). Two git dependencies are pinned by revision and
   need `cargoLock.outputHashes`:
-  - répertoire `fd764be` (`repertoire-core`, `repertoire-proto`; the
+  - répertoire `a2c085d` (`repertoire-core`, `repertoire-proto`; the
     daemon crate itself is dev-only);
   - Orchestre `9969a78` (`orchestre-core`, `orchestre-dsp`).
 - **Runtime libraries:** everything graphical is `dlopen`ed (`ldd` shows
