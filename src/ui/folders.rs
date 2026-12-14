@@ -326,7 +326,13 @@ fn row(ui: &mut egui::Ui, w: &mut Window, r: &Row) {
 
             let resp = resp.on_hover_ui(|ui| folder_tip(ui, &label, size.as_ref(), *count, r.of, *mtime));
             if *top {
-                super::ops::drag_source(ui, w, &resp, Pane::Folders, name);
+                super::ops::drag_source(ui, w, &resp, |w| {
+                    if !w.explorer.selection.is_selected(name) {
+                        w.explorer.selection.only(Pane::Folders, name);
+                    }
+                    let dev = |p: &std::path::Path| p.file_name().and_then(|n| w.explorer.find(n)).map_or(0, |e| e.dev);
+                    w.explorer.selected_paths().into_iter().map(|p| { let d = dev(&p); (p, d) }).collect()
+                });
                 resp.context_menu(|ui| super::ops::item_menu(ui, w));
             }
             if expandable && chev_resp.clicked() {

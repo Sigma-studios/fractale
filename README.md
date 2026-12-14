@@ -126,12 +126,15 @@ playback (`vignette/src/playback.rs`) are their own crate, `vignette`, which
 
 In a file dialog, Ctrl+Enter is its button and Escape cancels.
 
-Search results list each result's name, folder, size, type and date;
-clicking a header sorts by it (again: reversed, a third time: best matches
-first). When répertoire has more matches than it sends, sorting by name,
-size or date asks it for the first in that order among all of them. Enter opens a result and Alt+Enter shows it in its folder; right
-click has those, Open with…, the folder in a new window, a terminal there,
-and Copy path.
+Search results show like files, as a grid of previews or a list (the
+same toggle), with a Folder column: they select (Ctrl, Shift, Ctrl+A, a
+rectangle), drag out to other apps, copy, cut and go to the trash like
+files. Clicking a header, or a sort choice above the grid, sorts by it
+(again: reversed, a third time: best matches first). When répertoire has
+more matches than it sends, sorting by name, size or date asks it for the
+first in that order among all of them. Enter opens a result and Alt+Enter
+shows it in its folder; right click also has Open with…, the folder in a
+new window, a terminal there, and Copy path.
 
 Dragging from empty space in the files pane draws a rectangle that selects
 what it touches (Ctrl or Shift adds to the selection).

@@ -78,6 +78,14 @@ impl Entry {
         }
     }
 
+    /// What's known without `lstat` (a search hit from répertoire, until
+    /// it's looked at): its size counts as its apparent size.
+    pub fn bare(name: OsString, kind: Kind, bytes: u64, mtime: i64) -> Entry {
+        let mode = if kind == Kind::Dir { 0o755 } else { 0o644 };
+        let category = Category::of(&name, kind, mode, None);
+        Entry { key: natural_key(name.as_bytes()), name, kind, link: None, size: bytes, bytes, mtime, mode, ino: 0, dev: 0, nlink: 1, category }
+    }
+
     pub fn is_hidden(&self) -> bool {
         self.name.as_bytes().first() == Some(&b'.')
     }

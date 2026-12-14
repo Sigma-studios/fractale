@@ -4,12 +4,13 @@
 //! start, substring; then shorter names, then larger sizes), with
 //! `repertoire_core::query::rank`.
 //!
-//! Hits carry their dates, from répertoire or (from the walk, or an older
-//! répertoire) one `lstat` each, so the list can sort by any column. When
+//! Every hit is looked at (one `lstat` each, off the UI thread) so it's
+//! drawn like a file in a folder: its preview, link badge, dates. répertoire
+//! sends dates too, so the list can sort by date before that. When
 //! répertoire has more matches than it sends, it's asked for the first by
 //! name, size or date among all of them rather than the best ones.
 
-use super::entry::{natural_key, Category, Kind};
+use super::entry::{natural_key, Category, Entry, Kind};
 use repertoire_core::Rank;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -27,7 +28,7 @@ const INDEXED_LIMIT: usize = 10_000;
 const WALK_ENTRIES: u64 = 400_000;
 const WALK_TIME: Duration = Duration::from_secs(4);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Hit {
     pub path: PathBuf,
     pub kind: Kind,
@@ -36,6 +37,21 @@ pub struct Hit {
     pub rank: Rank,
     /// Last modified (seconds since the epoch), once known.
     pub mtime: Option<i64>,
+    /// As `lstat` saw it, once it has.
+    pub entry: Option<Entry>,
+}
+
+impl Hit {
+    /// What to draw: its entry, or what's known until it's looked at.
+    pub fn shown(&self) -> std::borrow::Cow<'_, Entry> {
+        match &self.entry {
+            Some(e) => std::borrow::Cow::Borrowed(e),
+            None => {
+                let name = self.path.file_name().unwrap_or(self.path.as_os_str()).to_owned();
+                std::borrow::Cow::Owned(Entry::bare(name, self.kind, self.bytes.unwrap_or(0), self.mtime.unwrap_or(0)))
+            }
+        }
+    }
 }
 
 impl Hit {
@@ -109,7 +125,7 @@ impl Searcher {
                     }
                     if daemon {
                         if let Some((hits, more_than_shown)) = ask_daemon(&socket, &query) {
-                            send_dated(Results { generation, hits, done: true, partial: false, indexed: true, more_than_shown }, &l, &send);
+                            send_stated(Results { generation, hits, done: true, partial: false, indexed: true, more_than_shown }, &l, &send);
                             continue;
                         }
                     }
@@ -176,7 +192,8 @@ fn exact(path: &Path) -> Option<Hit> {
         Kind::Other
     };
     let bytes = (kind != Kind::Dir).then(|| md.blocks() * 512);
-    Some(Hit { path: path.to_path_buf(), kind, bytes, rank: Rank::Exact, mtime: Some(md.mtime()) })
+    let entry = Entry::from_metadata(path.file_name().unwrap_or(path.as_os_str()).to_owned(), &md, path.parent().unwrap_or(Path::new("/")));
+    Some(Hit { path: path.to_path_buf(), kind, bytes, rank: Rank::Exact, mtime: Some(md.mtime()), entry: Some(entry) })
 }
 
 /// Names that are hidden somewhere between `under` and the hit.
@@ -215,7 +232,7 @@ fn ask_daemon(socket: &Path, q: &Query) -> Option<(Vec<Hit>, Option<u64>)> {
                 repertoire_proto::Rank::Word => Rank::WordStart,
                 repertoire_proto::Rank::Substring => Rank::Substring,
             };
-            Hit { path, kind, bytes: Some(h.bytes), rank, mtime: h.mtime }
+            Hit { path, kind, bytes: Some(h.bytes), rank, mtime: h.mtime, entry: None }
         })
         .filter(|h| q.show_hidden || !hidden_below(&h.path, q.under.as_deref()))
         .collect();
@@ -254,8 +271,8 @@ fn walk(q: &Query, generation: u64, latest: &AtomicU64, send: &dyn Fn(Results)) 
                 queue.push_back(path.clone());
             }
             let Some(rank) = repertoire_core::query::rank(&q.text, name.as_bytes()) else { continue };
-            let (kind, bytes, mtime) = if ft.is_dir() {
-                (Kind::Dir, None, None)
+            let (kind, bytes, mtime, entry) = if ft.is_dir() {
+                (Kind::Dir, None, None, None)
             } else {
                 use std::os::unix::fs::MetadataExt;
                 let md = std::fs::symlink_metadata(&path).ok();
@@ -266,9 +283,10 @@ fn walk(q: &Query, generation: u64, latest: &AtomicU64, send: &dyn Fn(Results)) 
                 } else {
                     Kind::Other
                 };
-                (kind, md.as_ref().map(|m| m.blocks() * 512), md.as_ref().map(|m| m.mtime()))
+                let entry = md.as_ref().map(|m| Entry::from_metadata(name.clone(), m, &dir));
+                (kind, md.as_ref().map(|m| m.blocks() * 512), md.as_ref().map(|m| m.mtime()), entry)
             };
-            best.push(Hit { path, kind, bytes, rank, mtime });
+            best.push(Hit { path, kind, bytes, rank, mtime, entry });
             if best.len() > LIMIT * 2 {
                 best.sort_by_key(Hit::key);
                 best.truncate(LIMIT);
@@ -283,28 +301,34 @@ fn walk(q: &Query, generation: u64, latest: &AtomicU64, send: &dyn Fn(Results)) 
     }
     best.sort_by_key(Hit::key);
     best.truncate(LIMIT);
-    send_dated(Results { generation, hits: best, done: true, partial, indexed: false, more_than_shown: None }, latest, send);
+    send_stated(Results { generation, hits: best, done: true, partial, indexed: false, more_than_shown: None }, latest, send);
 }
 
-/// Send `r` with every hit dated. On a cold disk that can take a while, so
-/// past `DATING_WAIT` the hits go out undated first and again once dated.
-fn send_dated(mut r: Results, latest: &AtomicU64, send: &dyn Fn(Results)) {
+/// Send `r` with every hit looked at. On a cold disk that can take a
+/// while, so past `WAIT` the hits go out as they are first, and again once
+/// all are done.
+fn send_stated(mut r: Results, latest: &AtomicU64, send: &dyn Fn(Results)) {
     use std::os::unix::fs::MetadataExt;
-    const DATING_WAIT: Duration = Duration::from_millis(100);
+    const WAIT: Duration = Duration::from_millis(100);
     let start = Instant::now();
     let mut sent = false;
     for i in 0..r.hits.len() {
-        if r.hits[i].mtime.is_some() {
+        if r.hits[i].entry.is_some() {
             continue;
         }
         if i % 64 == 0 && latest.load(Ordering::Relaxed) != r.generation {
             return;
         }
-        if !sent && start.elapsed() > DATING_WAIT {
+        if !sent && start.elapsed() > WAIT {
             send(r.clone());
             sent = true;
         }
-        r.hits[i].mtime = std::fs::symlink_metadata(&r.hits[i].path).ok().map(|m| m.mtime());
+        let h = &mut r.hits[i];
+        let (Some(name), Some(dir)) = (h.path.file_name(), h.path.parent()) else { continue };
+        if let Ok(md) = std::fs::symlink_metadata(&h.path) {
+            h.mtime.get_or_insert(md.mtime());
+            h.entry = Some(Entry::from_metadata(name.to_owned(), &md, dir));
+        }
     }
     send(r);
 }
@@ -393,7 +417,7 @@ mod tests {
     use super::*;
 
     fn hit(path: &str, kind: Kind, bytes: Option<u64>, mtime: Option<i64>) -> Hit {
-        Hit { path: path.into(), kind, bytes, rank: Rank::Substring, mtime }
+        Hit { path: path.into(), kind, bytes, rank: Rank::Substring, mtime, entry: None }
     }
 
     fn names(hits: &[Hit], sort: ResultSort) -> Vec<&str> {

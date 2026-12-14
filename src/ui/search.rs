@@ -1,155 +1,186 @@
-//! Search results, shown instead of both panes while there's a query: a
-//! list with each result's name, the folder it's in (relative to the open
-//! folder), size, type and date. Headers sort it; with none chosen, the
-//! best matches come first. Enter opens a result; Alt+Enter opens its
-//! folder with it selected; right click has both and more.
+//! Search results, shown instead of both panes while there's a query: the
+//! same grid or list as the files pane (`items`), with a Folder column.
+//! Headers sort them; with none chosen, the best matches come first. They
+//! select, drag out, copy, cut and trash like files; Enter opens the
+//! cursor's result, Alt+Enter its folder with it selected.
 
-use super::icons;
+use super::items::{self, Col, Item, Items};
 use super::theme::*;
-use super::widgets::{column_header, date, pane_header, thousands};
+use super::widgets::{pane_header, thousands};
 use super::Window;
-use crate::model::entry::{Category, Kind};
 use crate::model::explorer::Activate;
-use crate::model::search::{category, Column, Hit};
-use eframe::egui::{self, pos2, vec2, Align2, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind};
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
-
-const ROW_H: f32 = 30.0;
-const SIZE_W: f32 = 90.0;
-const TYPE_W: f32 = 110.0;
-const DATE_W: f32 = 140.0;
+use crate::model::search::Column;
+use crate::model::view::{Pane, Selection};
+use eframe::egui::{self, Key, Modifiers, RichText};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 pub fn show(ui: &mut egui::Ui, w: &mut Window) {
-    let Some(view) = w.explorer.search.clone() else { return };
+    let Some(view) = w.explorer.search.as_ref() else { return };
     let count = view.hits.len();
     let state = match (view.done, view.partial, view.indexed) {
-        (false, _, _) => "searching…".to_string(),
-        (true, true, _) => "partial: the search stopped early, there may be more".to_string(),
-        (true, false, true) => "from répertoire's index".to_string(),
-        (true, false, false) => "searched this folder".to_string(),
+        (false, _, _) => "searching…",
+        (true, true, _) => "partial: the search stopped early, there may be more",
+        (true, false, true) => "from répertoire's index",
+        (true, false, false) => "searched this folder",
     };
-    let scope = if view.everywhere { "everywhere".to_string() } else { "here".to_string() };
+    let scope = if view.everywhere { "everywhere" } else { "here" };
     let shown = match view.more_than_shown {
         Some(total) => format!("the best {} of {}", thousands(count as u64), thousands(total)),
         None => thousands(count as u64),
     };
+    let done = view.done;
     pane_header(ui, &format!("Results ({shown}) {scope}"), |ui| {
+        items::controls(ui, w, &Results);
+        ui.add_space(8.0);
         ui.label(RichText::new(state).font(font(12.0)).color(MUTED));
     });
     if count == 0 {
         ui.add_space(24.0);
-        ui.vertical_centered(|ui| ui.label(RichText::new(if view.done { "Nothing found" } else { "Searching…" }).color(FAINT)));
+        ui.vertical_centered(|ui| ui.label(RichText::new(if done { "Nothing found" } else { "Searching…" }).color(FAINT)));
         return;
     }
-    // Columns: name and folder share what the others leave.
-    let flexible = (ui.available_width() - SIZE_W - TYPE_W - DATE_W - 60.0).max(240.0);
-    let (name_w, folder_w) = (flexible * 0.45, flexible * 0.55);
-    ui.horizontal(|ui| {
-        ui.add_space(8.0 + 40.0);
-        let sort = w.explorer.search_sort;
-        for (by, wid, label) in [(Column::Name, name_w, "Name"), (Column::Folder, folder_w, "Folder"), (Column::Size, SIZE_W, "Size"), (Column::Type, TYPE_W, "Type"), (Column::Date, DATE_W, "Modified")] {
-            if column_header(ui, wid, label, (sort.by == Some(by)).then_some(sort.reversed), by == Column::Size) {
-                w.explorer.sort_search(by);
-                w.search_reveal = true;
-            }
-        }
-    });
-    let view = w.explorer.search.clone().unwrap_or(view);
-    let base = w.explorer.folder.clone();
-    let mut open: Option<(usize, bool)> = None;
-    let cursor_y = view.cursor as f32 * ROW_H;
-    let mut area = egui::ScrollArea::vertical().id_salt("search-results").auto_shrink([false, false]);
-    if w.search_reveal {
-        let s = &w.scroll[1];
-        if cursor_y < s.offset {
-            area = area.vertical_scroll_offset(cursor_y);
-        } else if cursor_y + ROW_H > s.offset + s.viewport {
-            area = area.vertical_scroll_offset(cursor_y + ROW_H - s.viewport);
-        }
-        w.search_reveal = false;
-    }
-    // show_rows spaces rows by the spacing in effect now; rows touch.
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let out = area.show_rows(ui, ROW_H, count, |ui, range| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        for row in range {
-            let Some(hit) = view.row(row) else { continue };
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
-            let name = hit.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, row == view.cursor, &name));
-            let p = ui.painter().clone();
-            let inner = rect.shrink2(vec2(8.0, 1.0));
-            if row == view.cursor {
-                p.rect_filled(inner, CornerRadius::same(5), SIZE.gamma_multiply(0.22));
-                p.rect_stroke(inner, CornerRadius::same(5), Stroke::new(1.0, SIZE.gamma_multiply(0.6)), StrokeKind::Inside);
-            } else if resp.hovered() {
-                p.rect_filled(inner, CornerRadius::same(5), SURFACE_HOVER);
-            }
-            let icon = Rect::from_center_size(pos2(inner.left() + 20.0, inner.center().y), vec2(20.0, 20.0));
-            let cat = category(hit);
-            if hit.kind == Kind::Dir {
-                icons::folder(&p, icon.shrink(2.0), icons::tint(Category::Folder));
-            } else {
-                let ext = hit.path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
-                icons::file(&p, icon, cat, &ext, false);
-            }
-            let y = inner.center().y;
-            let mut x = inner.left() + 40.0;
-            let g = super::text::one_line(ui, &name, name_w - 12.0, font(13.0), TEXT);
-            p.galley(pos2(x, y - g.size().y / 2.0), g, TEXT);
-            x += name_w;
-            let g = super::text::one_line(ui, &folder(&hit.path, &base), folder_w - 12.0, font(12.0), MUTED);
-            p.galley(pos2(x, y - g.size().y / 2.0), g, MUTED);
-            x += folder_w;
-            let size = match (hit.kind, hit.bytes) {
-                (_, Some(b)) => bytes(b as f64),
-                (Kind::Dir, None) => "folder".into(),
-                _ => String::new(),
-            };
-            p.text(pos2(x + SIZE_W - 10.0, y), Align2::RIGHT_CENTER, size, font(12.0), TEXT_2);
-            x += SIZE_W;
-            let g = super::text::one_line(ui, &type_label(hit, cat), TYPE_W - 10.0, font(12.0), MUTED);
-            p.galley(pos2(x, y - g.size().y / 2.0), g, MUTED);
-            x += TYPE_W;
-            if let Some(t) = hit.mtime {
-                p.text(pos2(x, y), Align2::LEFT_CENTER, date(t), font(12.0), MUTED);
-            }
-            let resp = resp.on_hover_text(hit.path.display().to_string());
-            if resp.clicked() || resp.secondary_clicked() {
-                if let Some(v) = w.explorer.search.as_mut() {
-                    v.cursor = row;
-                }
-            }
-            if resp.double_clicked() {
-                open = Some((row, false));
-            }
-            resp.context_menu(|ui| {
-                if let Some(o) = menu(ui, w, hit, row) {
-                    open = Some(o);
-                }
-            });
-        }
-    });
-    w.scroll[1].offset = out.state.clamped_offset().y;
-    w.scroll[1].viewport = out.inner_rect.height();
-    if let Some((row, in_folder)) = open {
-        open_result(w, row, in_folder);
+    items::show(ui, w, &Results);
+    w.search_reveal = false;
+    if let Some((path, in_folder)) = w.search_open.take() {
+        open(w, &path, in_folder);
     }
 }
 
-/// A result's right-click menu. Returns a row to open (and whether in its
-/// folder), done after the list is drawn since it closes the search.
-fn menu(ui: &mut egui::Ui, w: &mut Window, hit: &Hit, row: usize) -> Option<(usize, bool)> {
-    let mut open = None;
-    let dir = hit.kind == Kind::Dir;
-    let parent = hit.path.parent().unwrap_or(Path::new("/")).to_path_buf();
+/// The results as `items` sees them, selected by path.
+struct Results;
+
+fn column(col: Col) -> Column {
+    match col {
+        Col::Name => Column::Name,
+        Col::Folder => Column::Folder,
+        Col::Size => Column::Size,
+        Col::Type => Column::Type,
+        Col::Date => Column::Date,
+    }
+}
+
+impl Items for Results {
+    fn salt(&self) -> &'static str {
+        "search"
+    }
+
+    fn len(&self, w: &Window) -> usize {
+        w.explorer.search.as_ref().map_or(0, |v| v.order.len())
+    }
+
+    fn item(&self, w: &Window, k: usize) -> Item {
+        let v = w.explorer.search.as_ref().expect("searching");
+        let hit = v.row(k).expect("a row");
+        let entry = hit.shown().into_owned();
+        let size = match hit.bytes {
+            Some(b) if entry.kind != crate::model::entry::Kind::Symlink => bytes(b as f64),
+            None if entry.opens_as_folder() => "folder".into(),
+            _ => items::size_label(&entry),
+        };
+        let key = hit.path.as_os_str();
+        Item {
+            size,
+            folder: Some(folder(&hit.path, &w.explorer.folder)),
+            selected: v.selection.is_selected(key),
+            cursor: v.selection.is_cursor(Pane::Files, key),
+            renamable: false,
+            path: hit.path.clone(),
+            entry,
+        }
+    }
+
+    fn key(&self, w: &Window, k: usize) -> OsString {
+        w.explorer.search.as_ref().and_then(|v| v.row(k)).map(|h| h.path.clone().into_os_string()).unwrap_or_default()
+    }
+
+    fn selection<'a>(&self, w: &'a mut Window) -> Option<&'a mut Selection> {
+        let v = w.explorer.search.as_mut()?;
+        v.picked = true;
+        Some(&mut v.selection)
+    }
+
+    fn cursor(&self, w: &Window) -> (Option<usize>, bool) {
+        (w.explorer.search.as_ref().and_then(|v| v.cursor_row()), w.search_reveal)
+    }
+
+    fn columns(&self) -> &'static [Col] {
+        &[Col::Name, Col::Folder, Col::Size, Col::Type, Col::Date]
+    }
+
+    fn sorted(&self, w: &Window, col: Col) -> Option<bool> {
+        let s = w.explorer.search_sort;
+        (s.by == Some(column(col))).then_some(s.reversed)
+    }
+
+    fn sort(&self, w: &mut Window, col: Col) {
+        w.explorer.sort_search(column(col));
+        w.search_reveal = true;
+    }
+
+    fn unsorted(&self) -> &'static str {
+        "the best matches first"
+    }
+
+    fn interact(&self, ui: &egui::Ui, w: &mut Window, k: usize, item: &Item, resp: &egui::Response) {
+        let key = item.path.as_os_str();
+        let select = |w: &mut Window| {
+            if let Some(v) = w.explorer.search.as_mut() {
+                if !v.selection.is_selected(key) {
+                    v.selection.only(Pane::Files, key);
+                    v.picked = true;
+                }
+            }
+        };
+        super::ops::drag_source(ui, w, resp, |w| {
+            select(w);
+            let Some(v) = w.explorer.search.as_ref() else { return Vec::new() };
+            v.order.iter().map(|&i| &v.hits[i]).filter(|h| v.selection.is_selected(h.path.as_os_str())).map(|h| (h.path.clone(), h.entry.as_ref().map_or(0, |e| e.dev))).collect()
+        });
+        resp.context_menu(|ui| menu(ui, w));
+        if resp.clicked() {
+            let mods = super::widgets::click_mods(ui);
+            if let Some(v) = w.explorer.search.as_mut() {
+                v.click(k, mods);
+            }
+        }
+        if resp.double_clicked() {
+            select(w);
+            w.search_open = Some((item.path.clone(), false));
+        }
+        if resp.secondary_clicked() {
+            // The menu is about this one; a selection it's in stays.
+            select(w);
+            if let Some(v) = w.explorer.search.as_mut() {
+                v.selection.cursor = Some((Pane::Files, key.to_owned()));
+            }
+        }
+    }
+
+    fn background_menu(&self, ui: &mut egui::Ui, w: &mut Window) {
+        if ui.add(egui::Button::new("Select all").shortcut_text(super::ops::shortcut("A"))).clicked() {
+            if let Some(v) = w.explorer.search.as_mut() {
+                v.select_all();
+            }
+            ui.close();
+        }
+    }
+}
+
+/// A result's right-click menu, for the selection (the cursor's result for
+/// what takes one).
+fn menu(ui: &mut egui::Ui, w: &mut Window) {
+    let Some(v) = w.explorer.search.as_ref() else { return };
+    let Some(hit) = v.cursor_hit().cloned() else { return };
+    let paths = v.selected_or_cursor();
+    let single = paths.len() == 1;
+    let dir = hit.shown().opens_as_folder();
     if ui.add(egui::Button::new("Open").shortcut_text("Enter")).clicked() {
-        open = Some((row, false));
+        w.search_open = Some((hit.path.clone(), false));
         ui.close();
     }
     if !dir && ui.button("Open with…").clicked() {
-        w.open_with(vec![hit.path.clone()]);
+        w.open_with(paths.clone());
         ui.close();
     }
     if dir && ui.button("Open in new window").clicked() {
@@ -158,7 +189,7 @@ fn menu(ui: &mut egui::Ui, w: &mut Window, hit: &Hit, row: usize) -> Option<(usi
     }
     ui.separator();
     if ui.add(egui::Button::new("Open containing folder").shortcut_text("Alt+Enter")).clicked() {
-        open = Some((row, true));
+        w.search_open = Some((hit.path.clone(), true));
         ui.close();
     }
     if ui.button("Open containing folder in new window").clicked() {
@@ -166,15 +197,31 @@ fn menu(ui: &mut egui::Ui, w: &mut Window, hit: &Hit, row: usize) -> Option<(usi
         ui.close();
     }
     if ui.button("Open in terminal").clicked() {
-        w.open_terminal(if dir { hit.path.clone() } else { parent });
+        w.open_terminal(if dir { hit.path.clone() } else { hit.path.parent().unwrap_or(Path::new("/")).to_path_buf() });
         ui.close();
     }
     ui.separator();
-    if ui.button("Copy path").clicked() {
-        ui.ctx().copy_text(hit.path.to_string_lossy().into_owned());
+    if ui.add(egui::Button::new("Cut").shortcut_text(super::ops::shortcut("X"))).clicked() {
+        w.explorer.copy_selection(true);
         ui.close();
     }
-    open
+    if ui.add(egui::Button::new("Copy").shortcut_text(super::ops::shortcut("C"))).clicked() {
+        w.explorer.copy_selection(false);
+        ui.close();
+    }
+    if ui.add(egui::Button::new(if single { "Copy path" } else { "Copy paths" }).shortcut_text(super::ops::shortcut("Shift+C"))).clicked() {
+        w.copy_paths_as_text(ui.ctx());
+        ui.close();
+    }
+    ui.separator();
+    if ui.add(egui::Button::new("Move to trash").shortcut_text("Delete")).clicked() {
+        w.trash_selection();
+        ui.close();
+    }
+    if ui.add(egui::Button::new(RichText::new("Delete permanently…").color(CRITICAL)).shortcut_text("Shift+Delete")).clicked() {
+        w.ask_delete();
+        ui.close();
+    }
 }
 
 /// The folder a hit is in: relative to the open folder ("here",
@@ -184,7 +231,7 @@ fn folder(path: &Path, base: &Path) -> String {
     match parent.strip_prefix(base) {
         Ok(r) if r.as_os_str().is_empty() => "here".into(),
         Ok(r) => r.display().to_string(),
-        Err(_) => match std::env::var_os("HOME").map(std::path::PathBuf::from).and_then(|h| parent.strip_prefix(&h).ok().map(Path::to_path_buf)) {
+        Err(_) => match std::env::var_os("HOME").map(PathBuf::from).and_then(|h| parent.strip_prefix(&h).ok().map(Path::to_path_buf)) {
             Some(r) if r.as_os_str().is_empty() => "~".into(),
             Some(r) => format!("~/{}", r.display()),
             None => parent.display().to_string(),
@@ -192,58 +239,80 @@ fn folder(path: &Path, base: &Path) -> String {
     }
 }
 
-/// As the files list says it: "Image PNG", "Folder".
-fn type_label(hit: &Hit, cat: Category) -> String {
-    match hit.path.extension().filter(|_| hit.kind != Kind::Dir) {
-        Some(x) => format!("{} {}", cat.label(), String::from_utf8_lossy(x.as_bytes()).to_uppercase()),
-        None => cat.label().to_string(),
+/// Open the cursor's result (or its folder, with it selected).
+fn open_cursor(w: &mut Window, in_folder: bool) {
+    if let Some(path) = w.explorer.search.as_ref().and_then(|v| v.cursor_hit()).map(|h| h.path.clone()) {
+        open(w, &path, in_folder);
     }
 }
 
-/// Open the result on `row` (or its folder).
-pub fn open_result(w: &mut Window, row: usize, in_folder: bool) {
-    let Some(hit) = w.explorer.search.as_ref().and_then(|v| v.row(row)).cloned() else { return };
+/// Open the result at `path` (or its folder, with it selected).
+fn open(w: &mut Window, path: &Path, in_folder: bool) {
+    let Some(hit) = w.explorer.search.as_ref().and_then(|v| v.hits.iter().find(|h| h.path == path)).cloned() else { return };
     w.topbar.search.clear();
     if let Activate::File(path) = w.explorer.open_hit(&hit, in_folder) {
         w.opened.push(path);
     }
 }
 
-/// Up/Down/Enter while results are shown (even with the search field
-/// focused: a one-line field has no use for them).
+/// Keys while results are shown. Up/Down (and Page Up/Down) work even with
+/// the search field focused: a one-line field has no use for them. The
+/// rest only when it isn't (Left/Right, Home/End and Ctrl+C are the
+/// field's then).
 pub fn keys(ui: &egui::Ui, w: &mut Window) {
-    let Some(len) = w.explorer.search.as_ref().map(|v| v.hits.len()) else { return };
-    let (down, up, enter, alt, pgdn, pgup) = ui.input_mut(|i| {
-        (
-            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-            i.key_pressed(egui::Key::Enter),
-            i.modifiers.alt,
-            i.consume_key(egui::Modifiers::NONE, egui::Key::PageDown),
-            i.consume_key(egui::Modifiers::NONE, egui::Key::PageUp),
-        )
-    });
-    let page = ((w.scroll[1].viewport / ROW_H) as usize).max(1);
-    if let Some(v) = w.explorer.search.as_mut() {
-        let before = v.cursor;
-        if down {
-            v.cursor = (v.cursor + 1).min(len.saturating_sub(1));
-        }
-        if up {
-            v.cursor = v.cursor.saturating_sub(1);
-        }
-        if pgdn {
-            v.cursor = (v.cursor + page).min(len.saturating_sub(1));
-        }
-        if pgup {
-            v.cursor = v.cursor.saturating_sub(page);
-        }
-        if v.cursor != before {
-            w.search_reveal = true;
+    let Some(len) = w.explorer.search.as_ref().map(|v| v.order.len()) else { return };
+    let editing = ui.ctx().egui_wants_keyboard_input();
+    let s = &w.scroll[1];
+    let columns = s.columns.max(1) as i64;
+    let page = ((s.viewport / s.row_height.max(1.0)).floor() as i64).max(1) * columns;
+    let mut moves: Vec<(i64, bool)> = Vec::new();
+    let mut keys = vec![(Key::ArrowDown, columns), (Key::ArrowUp, -columns), (Key::PageDown, page), (Key::PageUp, -page)];
+    if !editing {
+        keys.extend([(Key::Home, i64::MIN), (Key::End, i64::MAX)]);
+        if columns > 1 {
+            keys.extend([(Key::ArrowRight, 1), (Key::ArrowLeft, -1)]);
         }
     }
+    let (enter, alt) = ui.input_mut(|i| {
+        for &(key, delta) in &keys {
+            for mods in [Modifiers::SHIFT, Modifiers::NONE] {
+                if i.consume_key(mods, key) {
+                    moves.push((delta, mods.shift || i.modifiers.shift));
+                }
+            }
+        }
+        (i.key_pressed(Key::Enter), i.modifiers.alt)
+    });
+    if let Some(v) = w.explorer.search.as_mut() {
+        for &(delta, extend) in &moves {
+            v.step(delta, extend);
+        }
+    }
+    if !moves.is_empty() {
+        w.search_reveal = true;
+    }
     if enter && len > 0 {
-        let i = w.explorer.search.as_ref().map_or(0, |v| v.cursor);
-        open_result(w, i, alt);
+        open_cursor(w, alt);
+        return;
+    }
+    if editing {
+        return;
+    }
+    let events = ui.input(|i| i.events.clone());
+    for ev in events {
+        let egui::Event::Key { key, pressed: true, modifiers: m, .. } = ev else { continue };
+        match key {
+            Key::Delete if m.shift => w.ask_delete(),
+            Key::Delete => w.trash_selection(),
+            Key::C if m.command && m.shift => w.copy_paths_as_text(ui.ctx()),
+            Key::C if m.command => w.explorer.copy_selection(false),
+            Key::X if m.command => w.explorer.copy_selection(true),
+            Key::A if m.command => {
+                if let Some(v) = w.explorer.search.as_mut() {
+                    v.select_all();
+                }
+            }
+            _ => {}
+        }
     }
 }

@@ -1,6 +1,7 @@
 //! The window. Reads the model's state, sends it commands.
 
 mod files;
+mod items;
 pub mod folders;
 pub mod icons;
 pub mod media;
@@ -280,6 +281,8 @@ pub struct Window {
     pub visible_folders: Vec<std::ffi::OsString>,
     /// Scroll the search cursor into view next frame.
     pub search_reveal: bool,
+    /// Open this result (true: its folder) once the results are drawn.
+    pub search_open: Option<(PathBuf, bool)>,
     /// The query last sent, and when the field last changed (searches
     /// start 100 ms after typing stops).
     search_sent: (String, bool),
@@ -304,7 +307,7 @@ pub struct Window {
     /// The folder pane's bar width this frame (see `folders::bar_width`).
     pub bar_w: f32,
     /// A selection rectangle being dragged in the files pane.
-    pub band: Option<files::Band>,
+    pub band: Option<items::Band>,
     /// Modifiers at the last primary press in the files pane.
     pub press_mods: egui::Modifiers,
     /// Another app's file dialog, when that's what this window is.
@@ -352,6 +355,7 @@ impl Window {
             drop_focus: false,
             visible_folders: Vec::new(),
             search_reveal: false,
+            search_open: None,
             search_sent: (String::new(), false),
             search_edited: None,
             previews,

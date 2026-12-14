@@ -51,7 +51,21 @@ fn dated_sorted_and_a_menu() {
     until(&mut h, Duration::from_secs(10), "dated results", |w| w.explorer.search.as_ref().is_some_and(|v| v.done && v.hits.len() == 4 && v.hits.iter().all(|h| h.mtime.is_some())));
     h.run_steps(2);
 
-    // Newest first, then oldest first; then by folder.
+    // The grid, like the files pane's: its sort choices.
+    assert_eq!(h.state().explorer.layout, fractale::model::explorer::Layout::Grid);
+    h.get_by_label("sort by date").click();
+    h.run_steps(2);
+    assert_eq!(names(&h), ["new report.txt", "report.md", "reports", "old report.txt"]);
+    shot(&mut h, "search-grid.png");
+    h.get_by_label("sort by date").click();
+    h.run_steps(2);
+    h.get_by_label("sort by date").click();
+    h.run_steps(2);
+    assert_eq!(h.state().explorer.search_sort, Default::default());
+
+    // The list: newest first, then oldest first; then by folder.
+    h.get_by_label("List (names, sizes, dates)").click();
+    h.run_steps(2);
     h.get_by_label("Modified").click();
     h.run_steps(2);
     assert_eq!(names(&h), ["new report.txt", "report.md", "reports", "old report.txt"]);
@@ -63,6 +77,19 @@ fn dated_sorted_and_a_menu() {
     h.run_steps(2);
     assert_eq!(names(&h), ["report.md", "old report.txt", "new report.txt", "reports"]);
 
+    // Select like files: Ctrl adds, Ctrl+A takes all; copying carries them.
+    h.get_by_label("report.md").click();
+    h.get_by_label("reports").click_modifiers(Modifiers::COMMAND);
+    h.run_steps(2);
+    let selected = |h: &H| h.state().explorer.search.as_ref().unwrap().selected_paths();
+    assert_eq!(selected(&h), [s.0.join("report.md"), s.0.join("c/reports")]);
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::C);
+    h.run_steps(1);
+    assert_eq!(h.state().explorer.clipboard.as_ref().map(|c| c.paths.clone()), Some(selected(&h)));
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    assert_eq!(selected(&h).len(), 4);
+
     // Right click a result: open the folder it's in, with it selected.
     let at = h.get_by_label("new report.txt").rect().center();
     right_click(&mut h, at);
@@ -71,4 +98,34 @@ fn dated_sorted_and_a_menu() {
     until(&mut h, Duration::from_secs(10), "the result's folder", |w| {
         w.explorer.search.is_none() && w.explorer.is_current() && w.explorer.folder == s.0.join("b") && w.explorer.selection.is_selected(OsStr::new("new report.txt"))
     });
+}
+
+/// List rows show previews, in the files pane and in search results.
+#[test]
+fn previews_in_lists() {
+    let s = Scratch::new("list-previews");
+    let pics: Vec<std::path::PathBuf> = (0..3)
+        .map(|i| {
+            let path = s.0.join(format!("photo {i}.png"));
+            let img = image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([(x * 4) as u8, (y * 5) as u8, 80 * i as u8]));
+            img.save(&path).unwrap();
+            path
+        })
+        .collect();
+    let mut h = window(&s.0);
+    listed(&mut h);
+    h.get_by_label("List (names, sizes, dates)").click();
+    let ready = |w: &fractale::ui::Window| pics.iter().all(|p| matches!(w.previews.status(p), fractale::ui::previews::Status::Ready { .. }));
+    until(&mut h, Duration::from_secs(10), "previews in the files list", ready);
+    h.run_steps(2);
+    shot(&mut h, "files-list.png");
+
+    h.state_mut().topbar.search = "photo".into();
+    until(&mut h, Duration::from_secs(10), "results", |w| w.explorer.search.as_ref().is_some_and(|v| v.done && v.hits.len() == 3 && v.hits.iter().all(|h| h.entry.is_some())));
+    h.run_steps(3);
+    assert!(ready(h.state()));
+    shot(&mut h, "search-list.png");
+    h.get_by_label("Grid of previews").click();
+    h.run_steps(3);
+    shot(&mut h, "search-grid-previews.png");
 }

@@ -355,8 +355,19 @@ impl Explorer {
             return;
         }
         let generation = self.searcher.search(self.query(text, everywhere), self.daemon_up);
-        let cursor = self.search.as_ref().map_or(0, |v| v.cursor);
-        self.search = Some(SearchView { text: text.to_string(), everywhere, generation, hits: Vec::new(), order: Vec::new(), done: false, partial: false, indexed: false, more_than_shown: None, cursor });
+        self.search = Some(SearchView {
+            text: text.to_string(),
+            everywhere,
+            generation,
+            hits: Vec::new(),
+            order: Vec::new(),
+            done: false,
+            partial: false,
+            indexed: false,
+            more_than_shown: None,
+            selection: Selection::default(),
+            picked: false,
+        });
     }
 
     fn query(&self, text: &str, everywhere: bool) -> Query {
@@ -390,7 +401,7 @@ impl Explorer {
     /// `in_folder`, open the folder containing it with it selected.
     pub fn open_hit(&mut self, hit: &Hit, in_folder: bool) -> Activate {
         self.close_search();
-        let opens_as_folder = hit.kind == Kind::Dir;
+        let opens_as_folder = hit.shown().opens_as_folder();
         if in_folder || !opens_as_folder {
             if let (Some(parent), Some(name)) = (hit.path.parent(), hit.path.file_name()) {
                 if in_folder {
@@ -717,6 +728,9 @@ impl Explorer {
                 ops::Msg::Job(id) => {
                     let Some(v) = self.jobs.view(id) else { continue };
                     let Some(o) = &v.outcome else { continue };
+                    if let Some(s) = self.search.as_mut() {
+                        s.forget_gone(&v.spec.sources, self.search_sort);
+                    }
                     let shown = |p: &&PathBuf| p.parent() == Some(&self.folder) || p.parent() == Some(self.files_folder());
                     let here: Vec<OsString> = o.created.iter().filter(shown).filter_map(|p| p.file_name()).map(OsStr::to_owned).collect();
                     if !here.is_empty() {
@@ -822,8 +836,12 @@ impl Explorer {
         self.jobs.quick(Quick::Count { paths });
     }
 
-    /// The selected entries' paths, in display order (folders first).
+    /// The selected entries' paths, in display order (folders first); the
+    /// selected results while searching.
     pub fn selected_paths(&self) -> Vec<PathBuf> {
+        if let Some(v) = &self.search {
+            return v.selected_paths();
+        }
         let folders = self.folders.iter().map(|&i| &self.listing.entries[i]).filter(|e| self.selection.is_selected(&e.name)).map(|e| self.folder.join(&e.name));
         let files = self.files.iter().map(|&i| self.file_entry(i)).filter(|e| self.selection.is_selected(&e.name)).map(|e| self.files_folder().join(&e.name));
         folders.chain(files).collect()
@@ -866,8 +884,10 @@ pub struct SearchView {
     pub indexed: bool,
     /// How many répertoire found in all, when that's more than it sent.
     pub more_than_shown: Option<u64>,
-    /// A row of the list (a position in `order`).
-    pub cursor: usize,
+    /// Selected results, by path.
+    pub selection: Selection,
+    /// The selection is the user's: new hits don't move it to the first.
+    pub picked: bool,
 }
 
 impl SearchView {
@@ -876,24 +896,81 @@ impl SearchView {
         self.order.get(row).and_then(|&i| self.hits.get(i))
     }
 
+    /// The row the cursor is on.
+    pub fn cursor_row(&self) -> Option<usize> {
+        let (_, at) = self.selection.cursor.as_ref()?;
+        self.order.iter().position(|&i| self.hits[i].path.as_os_str() == at)
+    }
+
+    pub fn cursor_hit(&self) -> Option<&Hit> {
+        self.row(self.cursor_row()?)
+    }
+
+    /// The selected results' paths, in display order.
+    pub fn selected_paths(&self) -> Vec<PathBuf> {
+        self.order.iter().map(|&i| &self.hits[i].path).filter(|p| self.selection.is_selected(p.as_os_str())).cloned().collect()
+    }
+
+    /// The selection, or the cursor's result when nothing is selected.
+    pub fn selected_or_cursor(&self) -> Vec<PathBuf> {
+        let v = self.selected_paths();
+        if v.is_empty() {
+            return self.cursor_hit().map(|h| h.path.clone()).into_iter().collect();
+        }
+        v
+    }
+
+    /// A click on row `row` (`Mods`: Ctrl toggles, Shift extends).
+    pub fn click(&mut self, row: usize, mods: Mods) {
+        let order: Vec<&std::ffi::OsStr> = self.order.iter().map(|&i| self.hits[i].path.as_os_str()).collect();
+        if let Some(&name) = order.get(row) {
+            self.selection.click(Pane::Files, name, &order, mods);
+            self.picked = true;
+        }
+    }
+
+    /// Arrow keys, Home/End, Page Up/Down.
+    pub fn step(&mut self, delta: i64, extend: bool) {
+        let order: Vec<&std::ffi::OsStr> = self.order.iter().map(|&i| self.hits[i].path.as_os_str()).collect();
+        self.selection.step(Pane::Files, &order, delta, extend);
+        self.picked = true;
+    }
+
+    pub fn select_all(&mut self) {
+        let all: Vec<&std::ffi::OsStr> = self.order.iter().map(|&i| self.hits[i].path.as_os_str()).collect();
+        self.selection.select_all(&[], &all);
+        self.picked = true;
+    }
+
     /// New hits for the same query, ordered by `sort`.
     fn replace_hits(&mut self, hits: Vec<Hit>, sort: ResultSort) {
-        let at = self.row(self.cursor).map(|h| h.path.clone());
         self.hits = hits;
-        self.reorder_at(sort, at);
+        self.reorder(sort);
     }
 
+    /// Order the rows by `sort`. The selection stays on its results; until
+    /// the user picks one, the first row is selected (so Enter opens it).
     fn reorder(&mut self, sort: ResultSort) {
-        let at = self.row(self.cursor).map(|h| h.path.clone());
-        self.reorder_at(sort, at);
+        self.order = super::search::order(&self.hits, sort);
+        let present: std::collections::HashSet<&std::ffi::OsStr> = self.hits.iter().map(|h| h.path.as_os_str()).collect();
+        self.selection.retain(|p| present.contains(p));
+        if !self.picked {
+            match self.row(0).map(|h| h.path.clone()) {
+                Some(first) => self.selection.only(Pane::Files, first.as_os_str()),
+                None => self.selection.clear(),
+            }
+        }
     }
 
-    /// Order the rows by `sort`. The cursor stays on the result at `at` if
-    /// it's still there, otherwise on its row.
-    fn reorder_at(&mut self, sort: ResultSort, at: Option<PathBuf>) {
-        self.order = super::search::order(&self.hits, sort);
-        let found = at.and_then(|p| self.order.iter().position(|&i| self.hits[i].path == p));
-        self.cursor = found.unwrap_or(self.cursor).min(self.order.len().saturating_sub(1));
+    /// After a file operation on `sources`: drop the results that are gone
+    /// (trashed, deleted, moved away), and what was below them.
+    fn forget_gone(&mut self, sources: &[PathBuf], sort: ResultSort) {
+        let gone: Vec<&PathBuf> = sources.iter().filter(|p| std::fs::symlink_metadata(p).is_err()).collect();
+        if gone.is_empty() {
+            return;
+        }
+        self.hits.retain(|h| !gone.iter().any(|g| h.path.starts_with(g)));
+        self.reorder(sort);
     }
 }
 

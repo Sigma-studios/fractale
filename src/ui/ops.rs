@@ -59,6 +59,9 @@ impl Window {
     }
 
     fn selected_or_cursor(&self) -> Vec<PathBuf> {
+        if let Some(v) = &self.explorer.search {
+            return v.selected_or_cursor();
+        }
         let mut v = self.explorer.selected_paths();
         if v.is_empty() {
             if let Some((p, n)) = &self.explorer.selection.cursor {
@@ -247,7 +250,7 @@ pub fn background_menu(ui: &mut egui::Ui, w: &mut Window, here: PathBuf) {
     }
 }
 
-fn shortcut(k: &str) -> String {
+pub(super) fn shortcut(k: &str) -> String {
     if cfg!(target_os = "macos") {
         format!("Cmd+{k}")
     } else {
@@ -293,23 +296,22 @@ pub fn rename_field(ui: &mut egui::Ui, w: &mut Window, name: &OsStr, rect: egui:
     true
 }
 
-/// Make an item a drag source (dragging it carries the selection, or just
-/// it if it isn't selected).
-pub fn drag_source(ui: &egui::Ui, w: &mut Window, resp: &egui::Response, pane: Pane, name: &OsStr) {
+/// Make an item a drag source. `start` gives what the drag carries, with
+/// each item's filesystem (the selection, after selecting the item if it
+/// wasn't).
+pub fn drag_source(ui: &egui::Ui, w: &mut Window, resp: &egui::Response, start: impl FnOnce(&mut Window) -> Vec<(PathBuf, u64)>) {
     if resp.drag_started() {
-        if !w.explorer.selection.is_selected(name) {
-            w.explorer.selection.only(pane, name);
-        }
-        let paths = w.explorer.selected_paths();
-        let devs = paths.iter().filter_map(|p| p.file_name()).filter_map(|n| w.explorer.find_in(pane, n)).map(|e| e.dev).collect();
+        let (paths, devs): (Vec<PathBuf>, Vec<u64>) = start(w).into_iter().unzip();
         // Also a system drag, so other apps can take the files.
         w.system_drag = Some(paths.clone());
         resp.dnd_set_drag_payload(Dragged { paths, devs });
     }
     if resp.dragged() {
-        if let Some(p) = ui.ctx().pointer_interact_pos() {
-            let n = w.explorer.selection.items.len().max(1);
-            let label = if n == 1 { name.to_string_lossy().into_owned() } else { format!("{n} items") };
+        if let (Some(p), Some(d)) = (ui.ctx().pointer_interact_pos(), egui::DragAndDrop::payload::<Dragged>(ui.ctx())) {
+            let label = match d.paths.as_slice() {
+                [one] => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                many => format!("{} items", many.len()),
+            };
             let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drag-label"));
             let painter = ui.ctx().layer_painter(layer);
             let g = painter.layout_no_wrap(label, font(12.5), TEXT);
