@@ -6,6 +6,8 @@
 //! on one filesystem is a rename; across filesystems each file is copied,
 //! synced to disk and checked, and only then is its source removed.
 
+mod archive;
+
 use super::*;
 use std::fs::{self, File, Metadata};
 use std::io;
@@ -86,6 +88,7 @@ pub fn run(ctx: &Ctx, spec: &Spec) -> Outcome {
         Kind::Copy | Kind::Move => Transfer::new(ctx, spec).map(|t| t.run(spec)).unwrap_or_default(),
         Kind::Trash => trash(ctx, spec),
         Kind::Delete => delete(ctx, spec),
+        Kind::Compress => archive::compress(ctx, spec),
     };
     out.cancelled = ctx.cancelled();
     out

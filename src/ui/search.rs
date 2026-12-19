@@ -213,6 +213,10 @@ fn menu(ui: &mut egui::Ui, w: &mut Window) {
         w.copy_paths_as_text(ui.ctx());
         ui.close();
     }
+    if ui.button("Compress to ZIP").clicked() {
+        w.compress_selection();
+        ui.close();
+    }
     ui.separator();
     if ui.add(egui::Button::new("Move to trash").shortcut_text("Delete")).clicked() {
         w.trash_selection();

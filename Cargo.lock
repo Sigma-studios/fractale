@@ -1425,6 +1425,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "zbus",
+ "zip",
 ]
 
 [[package]]

@@ -28,6 +28,8 @@ arboard = { version = "3.7", default-features = false }
 # they come in.
 vignette = { path = "vignette" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "qoi", "tga", "ico", "hdr", "pnm"] }
+# Compress to ZIP (already built for Vignette, which reads office files).
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # The freedesktop trash (and macOS's). `chrono` writes DeletionDate, which
 # the spec requires and KDE shows.
 trash = { version = "5.2", default-features = false, features = ["chrono"] }

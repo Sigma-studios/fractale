@@ -1,4 +1,4 @@
-//! Changing files: copy, move, trash and delete as queued jobs with
+//! Changing files: copy, move, trash, delete and compress as queued jobs with
 //! progress, conflicts, errors and cancel; rename, new folder and counting
 //! as quick operations. All of it runs on worker threads; the UI submits
 //! and answers questions over channels.
@@ -24,6 +24,8 @@ pub enum Kind {
     Move,
     Trash,
     Delete,
+    /// Into a zip file (`dest`).
+    Compress,
 }
 
 impl Kind {
@@ -33,6 +35,7 @@ impl Kind {
             Kind::Move => "Moving",
             Kind::Trash => "Moving to the trash",
             Kind::Delete => "Deleting",
+            Kind::Compress => "Compressing",
         }
     }
 }
@@ -41,7 +44,8 @@ impl Kind {
 pub struct Spec {
     pub kind: Kind,
     pub sources: Vec<PathBuf>,
-    /// The folder to copy or move into.
+    /// The folder to copy or move into; the archive to make. A compress
+    /// job changes it if the name is taken.
     pub dest: Option<PathBuf>,
 }
 
@@ -209,7 +213,11 @@ impl Jobs {
         let (state, tx, wake) = (self.state.clone(), self.tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
             use std::os::unix::fs::MetadataExt;
-            let at = spec.dest.as_ref().or(spec.sources.first());
+            let dest = match spec.kind {
+                Kind::Compress => spec.dest.as_deref().and_then(Path::parent),
+                _ => spec.dest.as_deref(),
+            };
+            let at = dest.or(spec.sources.first().map(PathBuf::as_path));
             let lane = at.and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.dev());
             let start = {
                 let mut st = state.lock().unwrap();

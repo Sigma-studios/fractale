@@ -410,3 +410,162 @@ fn copy_and_move_across_filesystems() {
     same_tree(&reference, &t);
     no_part_files(&s.0);
 }
+
+fn compress(sources: Vec<PathBuf>, archive: &Path) -> Spec {
+    Spec { kind: Kind::Compress, sources, dest: Some(archive.to_path_buf()) }
+}
+
+/// Each entry's name, mode and contents (a link's target).
+fn entries(archive: &Path) -> Vec<(String, u32, Vec<u8>)> {
+    use std::io::Read;
+    let mut z = zip::ZipArchive::new(std::fs::File::open(archive).unwrap()).unwrap();
+    (0..z.len())
+        .map(|i| {
+            let mut f = z.by_index(i).unwrap();
+            let mut data = Vec::new();
+            f.read_to_end(&mut data).unwrap();
+            (f.name().unwrap().into_owned(), f.unix_mode().unwrap(), data)
+        })
+        .collect()
+}
+
+#[test]
+fn compress_makes_a_zip_with_what_copies_keep() {
+    let s = Scratch::new("ops-zip");
+    let t = tree(&s.0);
+    std::fs::write(t.join("photo.JPG"), vec![1u8; 50_000]).unwrap();
+    let archive = s.0.join("tree.zip");
+    let (v, _) = run(&jobs(), compress(vec![t.clone()], &archive), no_questions);
+    let o = v.outcome.unwrap();
+    assert_eq!((o.done, o.skipped, o.cancelled), (10, 0, false));
+    assert_eq!(o.created, vec![archive.clone()]);
+    no_part_files(&s.0);
+
+    let got = entries(&archive);
+    let find = |n: &str| got.iter().find(|e| e.0 == n).unwrap_or_else(|| panic!("{n} missing from {got:?}"));
+    let mut names: Vec<&str> = got.iter().map(|e| e.0.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["tree/", "tree/a.txt", "tree/dangling", "tree/link", "tree/photo.JPG", "tree/run.sh", "tree/sub/", "tree/sub/b.bin", "tree/sub/deeper/", "tree/sub/deeper/c.txt"]);
+    assert_eq!(find("tree/a.txt").2, b"alpha");
+    assert_eq!(find("tree/sub/b.bin").2, vec![7u8; 300_000]);
+    assert_eq!(find("tree/run.sh").1 & 0o7777, 0o750);
+    assert_eq!(find("tree/sub/deeper/").1 & 0o7777, 0o555);
+    assert_eq!(find("tree/link").1 & 0o170000, 0o120000, "a link stays a link");
+    assert_eq!(find("tree/link").2, b"sub/deeper/c.txt");
+
+    // Compressed, except what's compressed already; dates kept (to 2 s).
+    let mut z = zip::ZipArchive::new(std::fs::File::open(&archive).unwrap()).unwrap();
+    assert_eq!(z.by_name("tree/sub/b.bin").unwrap().compression(), zip::CompressionMethod::Deflated);
+    assert!(z.by_name("tree/sub/b.bin").unwrap().compressed_size() < 10_000);
+    assert_eq!(z.by_name("tree/photo.JPG").unwrap().compression(), zip::CompressionMethod::Stored);
+    let mtime = std::fs::metadata(t.join("a.txt")).unwrap().modified().unwrap();
+    let mtime = mtime.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&(mtime as libc::time_t), &mut tm) };
+    let d = z.by_name("tree/a.txt").unwrap().last_modified().unwrap();
+    assert_eq!((d.year() as i32, d.month() as i32, d.day() as i32, d.hour() as i32, d.minute() as i32), (tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min));
+
+    // Other tools read it, and extracting gives the tree back.
+    if let Ok(st) = std::process::Command::new("unzip").arg("-q").arg(&archive).arg("-d").arg(s.0.join("out")).status() {
+        assert!(st.success());
+        std::fs::remove_file(t.join("photo.JPG")).unwrap();
+        std::fs::remove_file(s.0.join("out/tree/photo.JPG")).unwrap();
+        for p in ["a.txt", "run.sh", "sub/b.bin", "sub/deeper/c.txt"] {
+            let (a, b) = (std::fs::read(t.join(p)).ok(), std::fs::read(s.0.join("out/tree").join(p)).ok());
+            assert_eq!(a, b, "{p}");
+        }
+        assert_eq!(std::fs::read_link(s.0.join("out/tree/link")).unwrap(), Path::new("sub/deeper/c.txt"));
+        assert_eq!(std::fs::metadata(s.0.join("out/tree/run.sh")).unwrap().mode() & 0o777, 0o750);
+    }
+}
+
+#[test]
+fn compress_takes_a_free_name_and_keeps_same_named_items_apart() {
+    let s = Scratch::new("ops-zip-names");
+    let a = s.file("a/notes.txt", 3);
+    let b = s.file("b/notes.txt", 5);
+    let archive = s.0.join("Archive.zip");
+    std::fs::write(&archive, "already here").unwrap();
+    let (v, _) = run(&jobs(), compress(vec![a, b], &archive), no_questions);
+    let made = s.0.join("Archive (2).zip");
+    assert_eq!(v.outcome.unwrap().created, vec![made.clone()]);
+    assert_eq!(v.spec.dest, Some(made.clone()), "the job shows the name it took");
+    assert_eq!(std::fs::read_to_string(&archive).unwrap(), "already here");
+    let got: Vec<(String, usize)> = entries(&made).into_iter().map(|e| (e.0, e.2.len())).collect();
+    assert_eq!(got, [("notes.txt".to_string(), 3), ("notes (2).txt".to_string(), 5)]);
+}
+
+#[test]
+fn compressing_a_folder_into_itself_leaves_the_archive_out() {
+    let s = Scratch::new("ops-zip-self");
+    let d = s.dir("d");
+    std::fs::write(d.join("x"), "x").unwrap();
+    let archive = d.join("d.zip");
+    let (v, _) = run(&jobs(), compress(vec![d.clone()], &archive), no_questions);
+    assert_eq!(v.outcome.unwrap().done, 2);
+    let names: Vec<String> = entries(&archive).into_iter().map(|e| e.0).collect();
+    assert_eq!(names, ["d/", "d/x"]);
+}
+
+#[test]
+fn cancelling_or_skipping_everything_leaves_no_archive() {
+    let s = Scratch::new("ops-zip-cancel");
+    let big = s.0.join("big.bin");
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&big).unwrap();
+        let chunk: Vec<u8> = (0..1 << 20).map(|i| (i * 31 % 251) as u8).collect();
+        for _ in 0..256 {
+            f.write_all(&chunk).unwrap();
+        }
+    }
+    let archive = s.0.join("big.zip");
+    let j = jobs();
+    let id = j.submit(compress(vec![big.clone()], &archive));
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        let _ = j.rx.recv_timeout(Duration::from_millis(5));
+        let v = j.view(id).unwrap();
+        if v.progress.bytes_done > 0 {
+            j.cancel(id);
+        }
+        if let Some(o) = v.outcome {
+            if o.cancelled {
+                assert!(!archive.exists());
+            }
+            break;
+        }
+    }
+    no_part_files(&s.0);
+
+    if !is_root() {
+        let locked = s.file("locked", 4);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let (v, asked) = run(&jobs(), compress(vec![locked], &s.0.join("locked.zip")), |_| Reply::Error(ErrorChoice::Skip));
+        assert_eq!(asked.len(), 1);
+        assert_eq!(v.outcome.unwrap().skipped, 1);
+        assert!(!s.0.join("locked.zip").exists());
+        no_part_files(&s.0);
+    }
+}
+
+#[test]
+fn compress_retries_a_file_without_breaking_the_archive() {
+    if is_root() {
+        return;
+    }
+    let s = Scratch::new("ops-zip-retry");
+    let a = s.file("a", 10);
+    let b = s.file("b", 20);
+    std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let archive = s.0.join("x.zip");
+    let (v, asked) = run(&jobs(), compress(vec![a, b.clone()], &archive), |_| {
+        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o644)).unwrap();
+        Reply::Error(ErrorChoice::Retry)
+    });
+    assert_eq!(asked.len(), 1);
+    assert_eq!(v.outcome.unwrap().done, 2);
+    let got: Vec<(String, usize)> = entries(&archive).into_iter().map(|e| (e.0, e.2.len())).collect();
+    assert_eq!(got, [("a".to_string(), 10), ("b".to_string(), 20)]);
+}

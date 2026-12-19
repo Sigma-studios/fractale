@@ -76,6 +76,11 @@ impl Window {
         self.explorer.trash(paths);
     }
 
+    pub fn compress_selection(&mut self) {
+        let paths = self.selected_or_cursor();
+        self.explorer.compress(paths);
+    }
+
     pub fn ask_delete(&mut self) {
         let paths = self.selected_or_cursor();
         if !paths.is_empty() {
@@ -197,6 +202,10 @@ pub fn item_menu(ui: &mut egui::Ui, w: &mut Window) {
     }
     if ui.add(egui::Button::new(if single { "Copy path" } else { "Copy paths" }).shortcut_text(shortcut("Shift+C"))).clicked() {
         w.copy_paths_as_text(ui.ctx());
+        ui.close();
+    }
+    if ui.button("Compress to ZIP").clicked() {
+        w.compress_selection();
         ui.close();
     }
     ui.separator();

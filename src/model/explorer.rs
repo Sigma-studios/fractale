@@ -815,6 +815,28 @@ impl Explorer {
         (!paths.is_empty()).then(|| self.jobs.submit(ops::Spec { kind: ops::Kind::Delete, sources: paths, dest: None }))
     }
 
+    /// Compress `paths` into a zip file next to them (in the open folder
+    /// when they're in several): named after the one item, or "Archive".
+    pub fn compress(&mut self, paths: Vec<PathBuf>) -> Option<ops::JobId> {
+        let first = paths.first()?;
+        let parent = first.parent().filter(|p| paths.iter().all(|q| q.parent() == Some(p)));
+        let dir = parent.unwrap_or(&self.folder).to_path_buf();
+        let name = match paths.as_slice() {
+            [one] => {
+                let n = one.file_name()?.to_string_lossy().into_owned();
+                // A file's name without its extension (a leading dot isn't one).
+                let is_dir = std::fs::metadata(one).is_ok_and(|m| m.is_dir());
+                match n.rfind('.') {
+                    Some(i) if i > 0 && !is_dir => n[..i].to_string(),
+                    _ => n,
+                }
+            }
+            _ => "Archive".into(),
+        };
+        let dest = dir.join(format!("{name}.zip"));
+        Some(self.jobs.submit(ops::Spec { kind: ops::Kind::Compress, sources: paths, dest: Some(dest) }))
+    }
+
     pub fn rename(&mut self, path: PathBuf, name: OsString) {
         if path.file_name() != Some(&name) {
             self.jobs.quick(Quick::Rename { path, name });

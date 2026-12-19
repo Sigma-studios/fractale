@@ -296,3 +296,32 @@ fn drag_a_rectangle_to_select() {
     assert!(sel(&h).is_empty());
 }
 
+
+/// Right click, Compress to ZIP: the archive appears next to the items,
+/// named after the one, and gets selected.
+#[test]
+fn compress_from_the_menu() {
+    let s = Scratch::new("ui-zip");
+    s.file("report.pdf", 2000);
+    s.file("photo.jpg", 100);
+    let mut h = window(&s.0);
+    listed(&mut h);
+    let at = h.get_by_label("report.pdf").rect().center();
+    right_click(&mut h, at);
+    h.get_by_label("Compress to ZIP").click();
+    wait_for(&mut h, "report.zip selected", |w| w.explorer.selection.is_selected(std::ffi::OsStr::new("report.zip")));
+    assert!(s.0.join("report.zip").is_file());
+
+    // Several: "Archive.zip".
+    h.get_by_label("photo.jpg").click();
+    h.get_by_label("report.pdf").click_modifiers(Modifiers::COMMAND);
+    h.run_steps(1);
+    let at = h.get_by_label("photo.jpg").rect().center();
+    right_click(&mut h, at);
+    h.get_by_label("Compress to ZIP").click();
+    wait_for(&mut h, "Archive.zip selected", |w| w.explorer.selection.is_selected(std::ffi::OsStr::new("Archive.zip")));
+    let z = zip::ZipArchive::new(std::fs::File::open(s.0.join("Archive.zip")).unwrap()).unwrap();
+    let mut names: Vec<String> = z.file_names().map(|n| n.unwrap().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["photo.jpg", "report.pdf"]);
+}

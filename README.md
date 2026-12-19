@@ -139,6 +139,12 @@ new window, a terminal there, and Copy path.
 Dragging from empty space in the files pane draws a rectangle that selects
 what it touches (Ctrl or Shift adds to the selection).
 
+Right click, Compress to ZIP, puts the selection in a zip file next to
+it, named after the item (or *Archive.zip* for several), with progress
+and cancel like a copy. Folders keep their dates and permissions, links
+stay links, and photos, videos and archives are stored as they are
+rather than compressed again.
+
 Dragging files onto a folder row moves them there, or copies them if the
 folder is on another disk. Shift forces a move, Ctrl a copy.
 
