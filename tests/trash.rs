@@ -66,9 +66,11 @@ fn freedesktop_trash() {
         Ok(o) if o.status.success() => {
             let list = String::from_utf8_lossy(&o.stdout).into_owned();
             eprintln!("gio trash --list:\n{list}");
-            // gio prints non-ASCII bytes escaped (é as \xc3\xa9).
-            let original = format!("{}/a b%\\xc3\\xa9.txt", s.0.display());
-            assert!(list.contains(&original), "gio sees the original path {original}");
+            // Older gio prints non-ASCII bytes escaped (é as \xc3\xa9),
+            // newer gio (2.90) as they are.
+            let escaped = format!("{}/a b%\\xc3\\xa9.txt", s.0.display());
+            let plain = format!("{}/a b%é.txt", s.0.display());
+            assert!(list.contains(&escaped) || list.contains(&plain), "gio sees the original path {plain}");
             let uri = list.lines().find(|l| l.contains("folder")).and_then(|l| l.split('\t').next()).unwrap().to_string();
             assert!(gio(&["trash", "--restore", &uri]).unwrap().status.success());
             assert!(folder.join("inside").is_file(), "restored by gio");
